@@ -1,0 +1,3 @@
+# 保护自动发布与防泄露检查脚本，仅仓库所有者可改
+.github/workflows/ @JanKinAnn
+scripts/ @JanKinAnn

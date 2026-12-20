@@ -1,0 +1,48 @@
+# 本地密钥与私有配置（绝不提交）
+android/key.properties
+android/local.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# Flutter / Dart / Android 构建产物
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+**/build/
+android/.gradle/
+android/.cxx/
+android/captures/
+android/.idea/
+*.iml
+*.apk
+*.aab
+
+# 不进入公开仓库的目录/文件
+test/
+integration_test/
+docs/
+.superpowers/
+发票样例/
+测试支付凭证/
+邮箱测试.txt
+site/
+old/
+mail/
+fapiao-server/
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+*:Zone.Identifier
+*.log
+*.tmp
