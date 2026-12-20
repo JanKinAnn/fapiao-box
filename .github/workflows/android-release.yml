@@ -148,8 +148,8 @@ jobs:
           for name in app-arm64-v8a-release.apk app-x86_64-release.apk; do
             "$APKSIGNER" verify --verbose --print-certs "$APK_DIR/$name"
             case "$name" in
-              app-arm64-v8a-release.apk) expected_code=2009 ;;
-              app-x86_64-release.apk) expected_code=4009 ;;
+              app-arm64-v8a-release.apk) expected_code=2010 ;;
+              app-x86_64-release.apk) expected_code=4010 ;;
             esac
             badging="$("$AAPT" dump badging "$APK_DIR/$name" | sed -n '1p')"
             echo "$badging"

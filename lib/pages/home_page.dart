@@ -580,13 +580,6 @@ class _HomePageState extends State<HomePage>
             onPressed: () => _openUrlFromUi(UpdateService.repoUrl),
             child: const Text('GitHub'),
           ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-              _manualCheckForUpdates();
-            },
-            child: const Text('检查更新'),
-          ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext),
             child: const Text('知道了'),

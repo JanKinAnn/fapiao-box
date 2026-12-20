@@ -96,7 +96,7 @@ keyPassword=your-key-password
 
 - 触发：推送到 `main`、推送 `v*` 标签、手动 `workflow_dispatch`。
 - 构建矩阵：仅构建 `android-arm64` 与 `android-x64` 两个 ABI 的完整 release APK。
-- 标签发布：标签必须为 `v<versionName>`（例如 `pubspec.yaml` 中 `version: 1.0.8+9` 对应标签 `v1.0.8`），否则构建失败。
+- 标签发布：标签必须为 `v<versionName>`（例如 `pubspec.yaml` 中 `version: 1.0.9+10` 对应标签 `v1.0.9`），否则构建失败。
 - 发布资产名：
   - `fapiao-box-arm64-v8a.apk`
   - `fapiao-box-x86_64.apk`
