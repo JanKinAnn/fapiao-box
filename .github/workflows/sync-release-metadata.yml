@@ -1,0 +1,64 @@
+name: Sync Release Metadata
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to sync (empty = latest)'
+        required: false
+        default: ''
+        type: string
+      dry_run:
+        description: 'Only generate latest.json artifact, skip server upload'
+        required: false
+        default: false
+        type: boolean
+      allow_non_latest:
+        description: 'Allow overwriting website JSON with a non-latest release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-metadata-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check public repository safety
+        run: bash scripts/check-public-repo.sh
+
+      - name: Sync release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ALLOW_NON_LATEST: ${{ inputs.allow_non_latest }}
+          SITE_DEPLOY_HOST: ${{ secrets.SITE_DEPLOY_HOST }}
+          SITE_DEPLOY_PORT: ${{ secrets.SITE_DEPLOY_PORT }}
+          SITE_DEPLOY_USER: ${{ secrets.SITE_DEPLOY_USER }}
+          SITE_DEPLOY_PATH: ${{ secrets.SITE_DEPLOY_PATH }}
+          SITE_DEPLOY_SSH_KEY: ${{ secrets.SITE_DEPLOY_SSH_KEY }}
+          SITE_DEPLOY_KNOWN_HOSTS: ${{ secrets.SITE_DEPLOY_KNOWN_HOSTS }}
+        run: bash scripts/sync-release-metadata.sh
+
+      - name: Upload dry-run metadata preview
+        if: inputs.dry_run
+        uses: actions/upload-artifact@v4
+        with:
+          name: latest-json-preview
+          path: dist/latest.json
+          if-no-files-found: error
+          retention-days: 7

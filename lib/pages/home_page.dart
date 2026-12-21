@@ -736,10 +736,22 @@ class _HomePageState extends State<HomePage>
     );
   }
 
+  String _cleanReleaseNotes(String raw) {
+    final withoutLinks = raw.trim().replaceAllMapped(
+      RegExp(r'\[([^\]]+)\]\((https?://[^)\s]+)\)'),
+      (m) => '${m[1]}：${m[2]}',
+    );
+    final withoutHeadings = withoutLinks.replaceAll(
+      RegExp(r'^#{1,6}[ \t]*', multiLine: true),
+      '',
+    );
+    return withoutHeadings.replaceAll(RegExp(r'[*_`]+'), '').trim();
+  }
+
   Future<void> _showUpdatePrompt(UpdateInfo info) async {
     final current = await UpdateService.instance.getCurrentVersion();
     if (!mounted) return;
-    final rawNotes = info.releaseNotes;
+    final rawNotes = _cleanReleaseNotes(info.releaseNotes);
     final notes = rawNotes.length > 1200
         ? '${rawNotes.substring(0, 1200)}…'
         : rawNotes;
@@ -753,7 +765,7 @@ class _HomePageState extends State<HomePage>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('当前版本：${current.display}'),
-              Text('最新版本：v${info.version}'),
+              Text('最新版本：${info.display}'),
               const SizedBox(height: 8),
               Text(
                 '安装包：${info.assetName}（${UpdateService.assetLabel(info.assetName)}）',

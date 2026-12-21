@@ -43,13 +43,27 @@ jobs:
       - name: Validate tag and pubspec version
         run: |
           set -euo pipefail
-          VERSION_NAME="$(sed -nE 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/p' pubspec.yaml | head -n1)"
-          if [ -z "$VERSION_NAME" ]; then
-            echo "无法从 pubspec.yaml 读取 versionName" >&2
+          VERSION_RAW="$(sed -nE 's/^version:[[:space:]]*//p' pubspec.yaml | head -n1 | tr -d ' \t\r')"
+          if [[ ! "$VERSION_RAW" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)$ ]]; then
+            echo "pubspec.yaml version 格式非法（应为 X.Y.Z+N）: $VERSION_RAW" >&2
             exit 1
           fi
-          echo "pubspec versionName: $VERSION_NAME"
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          VERSION_NAME="${BASH_REMATCH[1]}"
+          BUILD_NUMBER="${BASH_REMATCH[2]}"
+          if [ "$BUILD_NUMBER" != "$((10#$BUILD_NUMBER))" ]; then
+            echo "buildNumber 不应包含前导零: $BUILD_NUMBER" >&2
+            exit 1
+          fi
+          ARM64_VERSION_CODE=$((2000 + 10#$BUILD_NUMBER))
+          X64_VERSION_CODE=$((4000 + 10#$BUILD_NUMBER))
+          echo "pubspec version: ${VERSION_NAME}+${BUILD_NUMBER}"
+          echo "ABI versionCode: arm64-v8a=${ARM64_VERSION_CODE}, x86_64=${X64_VERSION_CODE}"
+          {
+            echo "VERSION_NAME=$VERSION_NAME"
+            echo "BUILD_NUMBER=$BUILD_NUMBER"
+            echo "ARM64_VERSION_CODE=$ARM64_VERSION_CODE"
+            echo "X64_VERSION_CODE=$X64_VERSION_CODE"
+          } >> "$GITHUB_ENV"
           if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION_NAME}" ]; then
             echo "标签 ${GITHUB_REF_NAME} 与 pubspec version 不匹配，应为 v${VERSION_NAME}" >&2
             exit 1
@@ -148,8 +162,8 @@ jobs:
           for name in app-arm64-v8a-release.apk app-x86_64-release.apk; do
             "$APKSIGNER" verify --verbose --print-certs "$APK_DIR/$name"
             case "$name" in
-              app-arm64-v8a-release.apk) expected_code=2010 ;;
-              app-x86_64-release.apk) expected_code=4010 ;;
+              app-arm64-v8a-release.apk) expected_code="$ARM64_VERSION_CODE" ;;
+              app-x86_64-release.apk) expected_code="$X64_VERSION_CODE" ;;
             esac
             badging="$("$AAPT" dump badging "$APK_DIR/$name" | sed -n '1p')"
             echo "$badging"
@@ -171,6 +185,37 @@ jobs:
             sha256sum fapiao-box-arm64-v8a.apk fapiao-box-x86_64.apk > SHA256SUMS.txt
             cat SHA256SUMS.txt
           )
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          metadata = {
+              "schema": 1,
+              "version": os.environ["VERSION_NAME"],
+              "build_number": int(os.environ["BUILD_NUMBER"]),
+              "arm64_code": int(os.environ["ARM64_VERSION_CODE"]),
+              "x64_code": int(os.environ["X64_VERSION_CODE"]),
+              "version_codes": {
+                  "arm64-v8a": int(os.environ["ARM64_VERSION_CODE"]),
+                  "x86_64": int(os.environ["X64_VERSION_CODE"]),
+              },
+              "assets": {
+                  "arm64-v8a": {
+                      "file": "fapiao-box-arm64-v8a.apk",
+                      "size": os.path.getsize("dist/fapiao-box-arm64-v8a.apk"),
+                  },
+                  "x86_64": {
+                      "file": "fapiao-box-x86_64.apk",
+                      "size": os.path.getsize("dist/fapiao-box-x86_64.apk"),
+                  },
+              },
+          }
+          Path("dist/metadata.json").write_text(
+              json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
           ls -lh dist
 
       - name: Upload release APK artifact
@@ -189,6 +234,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout release scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Download release artifact
         uses: actions/download-artifact@v4
         with:
@@ -206,3 +256,16 @@ jobs:
           prerelease: false
           make_latest: true
           generate_release_notes: true
+
+      - name: Sync release metadata to website
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: 'false'
+          ALLOW_NON_LATEST: 'false'
+          SITE_DEPLOY_HOST: ${{ secrets.SITE_DEPLOY_HOST }}
+          SITE_DEPLOY_PORT: ${{ secrets.SITE_DEPLOY_PORT }}
+          SITE_DEPLOY_USER: ${{ secrets.SITE_DEPLOY_USER }}
+          SITE_DEPLOY_PATH: ${{ secrets.SITE_DEPLOY_PATH }}
+          SITE_DEPLOY_SSH_KEY: ${{ secrets.SITE_DEPLOY_SSH_KEY }}
+          SITE_DEPLOY_KNOWN_HOSTS: ${{ secrets.SITE_DEPLOY_KNOWN_HOSTS }}
+        run: bash scripts/sync-release-metadata.sh

@@ -20,14 +20,14 @@
 - **票据接收**：通过 Android 分享接收 PDF/图片；登录并配置后可经 IMAP 邮箱收件（支持 zip 解压与正文发票下载链接）。
 - **账号与订阅**：注册/登录、邮箱收件地址、自定义前缀、激活码兑换、权益展示、修改密码与注销账号。登录与订阅页面源码公开，权益由服务端校验。
 - **合并导出**：发票、明细与照片统一排版为 A4 PDF（横/竖自动适配），支持系统分享面板发送与打印。
-- **应用内检查更新**：从 GitHub Releases 检查新版本，探测可用下载线路后调用系统浏览器下载 APK。
+- **应用内检查更新**：优先通过 GitHub Releases API 检查新版本，失败时回退到官网静态元数据 JSON 与 Releases 跳转；探测可用下载线路后调用系统浏览器下载 APK。
 
 ## 隐私说明
 
 - **业务数据保存在本机**：项目、费用、发票附件、邮件附件与导出文件保存在应用私有目录与本地 SQLite 中，不会上传到作者服务器。
 - **账号数据**：登录后，与账号/订阅相关的信息（邮箱地址、套餐权益、激活码状态、登录会话）会在你配置的认证服务上处理。令牌保存在系统安全存储（`flutter_secure_storage`），不写入 SQLite。
 - **邮箱收件**：IMAP 连接仅用于你授权的邮箱账号，授权码保存在系统安全存储中。
-- **更新检查**：应用启动后最多每 24 小时请求一次 GitHub Releases API（`api.github.com`）检查版本；手动检查不受频率限制。下载前会探测计划使用的 GitHub 加速线路（`ghfast.top`、`gh-proxy.org` 相关域名），探测请求仅包含 HEAD / Range 请求以确认可用性，最终 APK 通过系统浏览器打开下载链接。网络请求会暴露你的 IP 地址与基础客户端信息给对应服务方。
+- **更新检查**：应用启动后最多每 24 小时请求一次版本信息（依次尝试 GitHub Releases API、官网 `https://fpbox.email/releases/latest.json`、GitHub Releases 302 跳转）；手动检查不受频率限制。下载前会探测计划使用的 GitHub 加速线路（`ghfast.top`、`gh-proxy.org` 相关域名），探测请求仅包含 HEAD / Range 请求以确认可用性，最终 APK 通过系统浏览器打开下载链接。网络请求会暴露你的 IP 地址与基础客户端信息给对应服务方。
 - **无广告、无统计 SDK、无埋点上传**。
 
 ## 本地开发
@@ -96,7 +96,7 @@ keyPassword=your-key-password
 
 - 触发：推送到 `main`、推送 `v*` 标签、手动 `workflow_dispatch`。
 - 构建矩阵：仅构建 `android-arm64` 与 `android-x64` 两个 ABI 的完整 release APK。
-- 标签发布：标签必须为 `v<versionName>`（例如 `pubspec.yaml` 中 `version: 1.0.9+10` 对应标签 `v1.0.9`），否则构建失败。
+- 标签发布：标签必须为 `v<versionName>`（例如 `pubspec.yaml` 中 `version: 1.1.0+11` 对应标签 `v1.1.0`），否则构建失败。
 - 发布资产名：
   - `fapiao-box-arm64-v8a.apk`
   - `fapiao-box-x86_64.apk`
