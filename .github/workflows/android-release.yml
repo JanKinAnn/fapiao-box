@@ -180,6 +180,7 @@ jobs:
           mkdir -p dist
           cp "$APK_DIR/app-arm64-v8a-release.apk" dist/fapiao-box-arm64-v8a.apk
           cp "$APK_DIR/app-x86_64-release.apk" dist/fapiao-box-x86_64.apk
+          cp assets/release-probe.png dist/release-probe.png
           (
             cd dist
             sha256sum fapiao-box-arm64-v8a.apk fapiao-box-x86_64.apk > SHA256SUMS.txt
@@ -252,6 +253,7 @@ jobs:
             dist/fapiao-box-arm64-v8a.apk
             dist/fapiao-box-x86_64.apk
             dist/SHA256SUMS.txt
+            dist/release-probe.png
           draft: false
           prerelease: false
           make_latest: true
