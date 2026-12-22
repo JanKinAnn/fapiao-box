@@ -8,45 +8,31 @@
 
 | 组件 | 版本（锁定） | 许可证 / 条款 | 用途 |
 | --- | --- | --- | --- |
-| Flutter SDK / Dart SDK | Flutter 3.47.0 / Dart 3.13.0 | BSD-3-Clause | 跨平台 UI 与运行时 |
-| cupertino_icons | 1.0.9 | MIT | iOS 风格图标字体 |
-| google_mlkit_text_recognition | 0.16.0 | MIT（插件代码）；底层 Google ML Kit SDK 适用 Google APIs Terms of Service 与 ML Kit Terms | 中文 OCR 发票识别 |
-| pdfrx | 2.4.7 | MIT（pdfrx、pdfrx_engine、pdfium_dart、pdfium_flutter） | PDF 预览与文本提取 |
-| pdfium | 随 pdfrx 构建产物下载 | BSD-3-Clause | PDF 渲染引擎 |
-| syncfusion_flutter_pdf | 33.2.13 | Syncfusion® License（Essential Studio；符合条件的个人/小企业可使用 Community License，商业使用需遵循 Syncfusion 条款） | PDF 合并、盖印与保存 |
-| syncfusion_flutter_core | 33.2.15 | Syncfusion® License | Syncfusion 基础库 |
-| file_picker | 10.3.10 | MIT | 文件选择 |
-| image_picker | 1.2.3 | BSD-3-Clause | 拍照 / 相册选图 |
-| sqflite | 2.4.3 | BSD-2-Clause | 本地 SQLite 数据库 |
-| url_launcher | 6.3.2 | BSD-3-Clause | 调用外部浏览器打开链接 |
-| path | 1.9.1 | BSD-3-Clause | 路径处理 |
-| path_provider | 2.1.6 | BSD-3-Clause | 应用私有目录 |
-| share_plus | 12.0.2 | BSD-3-Clause | 系统分享 |
-| google_fonts | 8.2.1 | Apache-2.0 | 字体加载支持（应用内置 NotoSansSC 字体；该包在调用未打包字体时可能访问 Google Fonts 网络服务） |
-| flutter_animate | 4.5.2 | BSD-3-Clause | 动效 |
-| intl | 0.20.3 | BSD-3-Clause | 国际化与日期格式 |
-| uuid | 4.6.0 | MIT | UUID 生成 |
-| enough_mail | 2.1.7 | MPL-2.0 | IMAP 收件 |
-| enough_convert | 1.6.0 | MPL-2.0 | 字符集转换（enough_mail 依赖） |
-| dbus | 0.7.14 | MPL-2.0 | 桌面平台依赖链（enough_mail 相关） |
-| archive | 4.0.9 | MIT | ZIP 解压（12306 发票压缩包） |
-| flutter_secure_storage | 10.3.1 | BSD-3-Clause | 系统安全存储（令牌与邮箱授权码） |
-| workmanager | 0.10.7 | MIT | 后台任务（邮箱同步） |
-| dio | 5.11.0 | MIT | HTTP 客户端 |
-| package_info_plus | 8.3.1 | BSD-3-Clause | 读取应用版本号 / 构建号 |
-| crypto | 3.0.7 | BSD-3-Clause | SHA-256（注册人机验证 PoW） |
+| Kotlin / kotlinx 标准库 | 2.4.0 | Apache-2.0 | 语言运行时 |
+| Jetpack Compose（BOM 2024.12.01：ui / foundation / material3 / material-icons-core） | 随 BOM | Apache-2.0 | 声明式 UI |
+| AndroidX Activity Compose / Core KTX / Lifecycle | 1.9.3 / 1.15.0 / 2.8.7 | Apache-2.0 | Android 基础与生命周期 |
+| AndroidX WorkManager（work-runtime） | 2.10.0 | Apache-2.0 | 邮箱后台周期同步 |
+| Google ML Kit 中文文字识别（text-recognition-chinese） | 16.0.1 | Google APIs Terms of Service / ML Kit Terms（AAR 自带部分 Android 开源组件为 Apache-2.0） | 中文 OCR 发票识别 |
+| PDFBox-Android（com.tom-roush:pdfbox-android） | 2.0.27.0 | Apache-2.0 | PDF 文本提取、渲染、合并与盖印 |
+| JavaMail for Android（com.sun.mail:android-mail） | 1.6.7 | EDL 1.0 / EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0（以 POM 与源文件为准） | IMAP 收件 |
+| JavaMail Activation（com.sun.mail:android-activation） | 1.6.7 | EDL 1.0 / EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0 | 邮件 MIME 处理（JavaMail 依赖） |
+
+## 传递依赖说明
+
+- PDFBox-Android 会带入 Bouncy Castle 等传递依赖，以及 `org.bouncycastle` 相关类；其许可证（Bouncy Castle License，MIT 风格）随 AAR/POM 提供。
+- JavaMail/Activation 带入 `mailcap` 资源与相关声明，打包时已按需保留。
+- AndroidX 组件会带入 `androidx.collection`、`androidx.annotation`、`androidx.lifecycle` 等传递模块，均为 Apache-2.0。
+- 完整依赖版本与传递关系以 Gradle 依赖树（`./gradlew :app:dependencies --configuration arm64ReleaseRuntimeClasspath`）为准。
 
 ## 开发与构建期依赖（不随 APK 分发）
 
-- `flutter_test`、`integration_test`、`flutter_lints`（BSD-3-Clause）
-- `sqflite_common_ffi`（BSD-2-Clause 及其传递依赖，如 `sqlite3`）
-- `path_provider_platform_interface`（BSD-3-Clause）
+- JUnit 4.13.2（EPL-1.0）
+- org.json 20240303（Public Domain / JSON License）
+- Android Gradle Plugin 9.1.0、Kotlin Gradle Plugin 2.4.0、Gradle Wrapper（Apache-2.0 / 各自许可证）
 
-完整依赖版本与传递关系以 `pubspec.lock` 为准；各 Dart/Flutter 包在 pub.dev 与本地 pub cache 中均附带原始 LICENSE 文件。
+## 兼容性说明
 
-## 字体
-
-`assets/fonts/NotoSansSC-Subset.ttf` 为 Noto Sans CJK 字体的子集文件。该字体文件内部标识为 `NotoSansCJKjp-Regular`，版权归 Adobe（2014–2021）所有，以 **SIL Open Font License 1.1** 发布。SIL OFL 1.1 允许免费使用、研究、修改与再分发，修改后的字体需遵循 OFL 对保留字体名称等要求。
+应用的本地安全存储兼容旧版 Flutter `flutter_secure_storage` 10.3.1（BSD-3-Clause）写入的会话格式；相关算法标记与格式约定参考其实现。旧版 Flutter、Dart、pdfrx/pdfium、Syncfusion 及 Flutter 插件已随原生迁移移除，不再随 APK 分发。
 
 ## 第三方服务说明
 

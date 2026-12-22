@@ -1,0 +1,683 @@
+package com.tyco.fapiao_box.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import com.tyco.fapiao_box.FapiaoApp
+import com.tyco.fapiao_box.MainActivity
+import com.tyco.fapiao_box.data.FileStore
+import com.tyco.fapiao_box.model.*
+import com.tyco.fapiao_box.service.InvoiceParser
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+private data class Voucher(val no: String?, val amount: Double?, val date: Date? = null)
+
+private enum class DateTarget { MAIN, FROM, TO, VOUCHER }
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AddExpenseScreen(
+    activity: MainActivity,
+    projectId: Long,
+    expenseId: Long?,
+    initialFile: String?,
+    initialDetail: String?,
+    onBack: () -> Unit,
+    onDone: () -> Unit
+) {
+    val app = FapiaoApp.from(activity)
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val snackbar = remember { SnackbarHostState() }
+    val editing = remember { expenseId?.let { app.db.getExpense(it) } }
+
+    var title by remember { mutableStateOf(editing?.title ?: "") }
+    var amountText by remember { mutableStateOf(editing?.amount?.let { String.format(Locale.US, "%.2f", it) } ?: "") }
+    var vendor by remember { mutableStateOf(editing?.vendor ?: "") }
+    var date by remember { mutableStateOf(editing?.date ?: Date()) }
+    var dateFrom by remember { mutableStateOf(editing?.dateFrom) }
+    var dateTo by remember { mutableStateOf(editing?.dateTo) }
+    var fromStation by remember { mutableStateOf(editing?.fromStation ?: "") }
+    var toStation by remember { mutableStateOf(editing?.toStation ?: "") }
+    var notes by remember { mutableStateOf(editing?.notes ?: "") }
+    var category by remember { mutableStateOf(editing?.category ?: ExpenseCategory.transport) }
+    var filePath by remember { mutableStateOf<String?>(null) }
+    var detailPath by remember { mutableStateOf<String?>(null) }
+    val extraPaths = remember { mutableStateListOf<String>() }
+    val vouchers = remember { mutableStateListOf<Voucher>() }
+    val ownedPaths = remember { mutableStateListOf<String>() }
+    var isDidi by remember { mutableStateOf(false) }
+
+    var busy by remember { mutableStateOf(false) }
+    var busyText by remember { mutableStateOf("正在识别…") }
+    var saving by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    var dateTarget by remember { mutableStateOf<DateTarget?>(null) }
+    var manualVoucherDialog by remember { mutableStateOf(false) }
+    var conflictText by remember { mutableStateOf<ParsedInvoice?>(null) }
+    var conflictOcr by remember { mutableStateOf<ParsedInvoice?>(null) }
+    var conflictDeferred by remember { mutableStateOf<CompletableDeferred<ParsedInvoice?>?>(null) }
+    var diffDialog by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var diffDeferred by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
+    var pendingDiffNote by remember { mutableStateOf<String?>(null) }
+    var pendingCameraMode by remember { mutableStateOf("invoice") } // invoice | diff
+    var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pickDateInitial by remember { mutableStateOf(Date()) }
+
+    fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
+
+    // 前向声明：供初始化块与相机回调等后续代码引用
+    var processInvoice: suspend (String, (String) -> Unit) -> Unit = { _, _ -> }
+    var attachDetail: suspend (String, (String) -> Unit) -> Unit = { _, _ -> }
+    var finishSave: (String?) -> Unit = {}
+
+    // 初始化已有费用的附件（在下方 LaunchedEffect 中、各函数就绪后执行）
+    val restoreInitial: suspend () -> Unit = {
+        val e = editing
+        if (e != null) {
+            isDidi = e.title.contains("滴滴") || (e.vendor?.contains("滴滴") ?: false)
+            if (e.sourceFilePaths.isNotEmpty()) {
+                filePath = e.sourceFilePaths.first()
+                if (e.sourceFilePaths.size > 1) {
+                    detailPath = e.sourceFilePaths[1]
+                    if (e.category == ExpenseCategory.taxi) isDidi = true
+                }
+                val srcSet = e.sourceFilePaths.toSet()
+                extraPaths.addAll(e.sourceFilePaths.drop(2))
+                extraPaths.addAll(e.filePaths.filter { !FileStore.isMergedInvoicePath(it) && it !in srcSet })
+            } else {
+                if (e.filePaths.isNotEmpty()) filePath = e.filePaths.first()
+                if (e.filePaths.size > 1) {
+                    busy = true; busyText = "正在加载附件…"
+                    val paths = e.filePaths.drop(1)
+                    val (det, extras) = withContext(Dispatchers.IO) {
+                        var d: String? = null
+                        val ex = mutableListOf<String>()
+                        for (p in paths) {
+                            if (FileStore.isMergedInvoicePath(p)) continue
+                            var isDet = false
+                            if (!FileStore.isImagePath(p) && p.lowercase().endsWith(".pdf")) {
+                                try { isDet = InvoiceParser.looksLikeDetailSheet(app.pdf.extractText(p)) } catch (_: Exception) {}
+                            }
+                            if (isDet && d == null) d = p else ex.add(p)
+                        }
+                        d to ex
+                    }
+                    detailPath = det
+                    if (det != null && category == ExpenseCategory.taxi) isDidi = true
+                    extraPaths.addAll(extras)
+                    busy = false
+                }
+            }
+            for (i in e.paymentNos.indices) {
+                vouchers.add(Voucher(e.paymentNos[i], e.paymentAmounts.getOrNull(i)))
+            }
+            if (vouchers.isEmpty() && !e.paymentNo.isNullOrEmpty()) vouchers.add(Voucher(e.paymentNo, null))
+        }
+        if (initialFile != null) {
+            ownedPaths.add(initialFile)
+            if (initialDetail != null) ownedPaths.add(initialDetail)
+            busy = true
+            try {
+                processInvoice(initialFile) { toast(it) }
+                if (initialDetail != null) attachDetail(initialDetail) { toast(it) }
+            } catch (e: Exception) { toast("处理附件失败：${e.message ?: e}") }
+            finally { busy = false }
+        }
+    }
+
+    fun applyParsed(p: ParsedInvoice, path: String?) {
+        if (path != null) filePath = path
+        p.title?.let { title = it }
+        p.amount?.let { amountText = String.format(Locale.US, "%.2f", it) }
+        p.vendor?.let { vendor = it }
+        p.date?.let { date = it }
+        p.category?.let { category = it }
+        p.dateFrom?.let { dateFrom = it }
+        p.dateTo?.let { dateTo = it }
+        p.fromStation?.let { fromStation = it }
+        p.toStation?.let { toStation = it }
+        if (p.isDidi) isDidi = true
+        p.notes?.let { if (notes.isBlank()) notes = it }
+    }
+
+    processInvoice = pInv@{ path: String, toastFn: (String) -> Unit ->
+        val old = filePath
+        val isPdf = !FileStore.isImagePath(path)
+        if (!isPdf) {
+            val parsed = app.ocr.recognizeInvoice(path)
+            if (parsed.amount == null && parsed.date == null) toastFn("未识别到金额/日期，请手动填写")
+            applyParsed(parsed, path)
+        } else {
+            val preText = app.pdf.extractText(path)
+            if (InvoiceParser.isNonInvoiceDocument(preText)) {
+                toastFn("该文件是结账单等非发票文件，未自动填写")
+                app.fs.delete(path); ownedPaths.remove(path)
+                return@pInv
+            }
+            val textParsed = InvoiceParser.parseEInvoice(preText)
+            var ocrParsed: ParsedInvoice? = null
+            if (textParsed.amount == null || textParsed.date == null) {
+                try {
+                    busyText = "正在识别扫描件…"
+                    ocrParsed = app.ocr.recognizePdfInvoice(path)
+                } catch (_: Exception) {}
+            }
+            val chosen: ParsedInvoice = if (ocrParsed != null && !InvoiceParser.isConsistent(textParsed, ocrParsed)) {
+                val d = CompletableDeferred<ParsedInvoice?>()
+                conflictText = textParsed; conflictOcr = ocrParsed; conflictDeferred = d
+                val resolved = d.await()
+                conflictText = null; conflictOcr = null; conflictDeferred = null
+                if (resolved == null) { toastFn("已按你的选择清空识别结果，请手动填写"); ParsedInvoice() } else resolved
+            } else {
+                InvoiceParser.merge(textParsed, ocrParsed ?: ParsedInvoice())
+            }
+            if (chosen.amount == null && chosen.date == null && chosen.vendor == null) toastFn("未能从发票中识别到信息，请手动填写")
+            applyParsed(chosen, path)
+        }
+        if (old != null && old != path && ownedPaths.remove(old)) app.fs.delete(old)
+    }
+
+    attachDetail = aDet@{ path: String, toastFn: (String) -> Unit ->
+        val old = detailPath
+        val text = app.pdf.extractText(path)
+        val parsed = InvoiceParser.parseEInvoice(text)
+        if (!InvoiceParser.looksLikeDetailSheet(text)) toastFn("该 PDF 看起来不是明细附件，请确认")
+        detailPath = path
+        parsed.dateFrom?.let { dateFrom = it }
+        parsed.dateTo?.let { dateTo = it }
+        parsed.notes?.let { if (notes.isBlank()) notes = it }
+        if (old != null && old != path && ownedPaths.remove(old)) app.fs.delete(old)
+        toastFn("明细附件已添加，保存时自动与发票合并")
+    }
+
+    suspend fun importAndProcess(srcPath: String) {
+        busy = true
+        try {
+            val saved = app.fs.importFile(srcPath)
+            ownedPaths.add(saved)
+            processInvoice(saved, ::toast)
+        } catch (e: Exception) { toast("解析失败：${e.message ?: e}") }
+        finally { busy = false }
+    }
+
+    suspend fun attachDetailFrom(srcPath: String) {
+        busy = true
+        try {
+            val saved = app.fs.importFile(srcPath)
+            ownedPaths.add(saved)
+            attachDetail(saved, ::toast)
+        } catch (e: Exception) { toast("导入明细附件失败：${e.message ?: e}") }
+        finally { busy = false }
+    }
+
+    fun copyUriToCache(uri: Uri, ext: String): String? {
+        return try {
+            val f = File(activity.cacheDir, "pick_${UUID.randomUUID()}.$ext")
+            activity.contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it) } }
+                ?: return null
+            f.absolutePath
+        } catch (_: Exception) { null }
+    }
+
+    fun extFromUri(uri: Uri): String {
+        val mime = activity.contentResolver.getType(uri) ?: ""
+        return when (mime) {
+            "application/pdf" -> "pdf"
+            "image/png" -> "png"
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/webp" -> "webp"
+            else -> "jpg"
+        }
+    }
+
+    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val ext = if (extFromUri(uri) == "pdf") "pdf" else extFromUri(uri)
+            if (ext == "pdf") {
+                val p = copyUriToCache(uri, ext) ?: return@rememberLauncherForActivityResult
+                scope.launch { importAndProcess(p).also { File(p).delete() } }
+            } else toast("请选择 PDF 文件")
+        }
+    }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val p = copyUriToCache(uri, extFromUri(uri)) ?: return@rememberLauncherForActivityResult
+            scope.launch { importAndProcess(p).also { File(p).delete() } }
+        }
+    }
+    val detailPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val p = copyUriToCache(uri, "pdf") ?: return@rememberLauncherForActivityResult
+            scope.launch { attachDetailFrom(p).also { File(p).delete() } }
+        }
+    }
+    val voucherPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val p = copyUriToCache(uri, extFromUri(uri)) ?: return@rememberLauncherForActivityResult
+            scope.launch {
+                busy = true; busyText = "正在识别支付凭证…"
+                try {
+                    val info: PaymentVoucherInfo = app.ocr.recognizePaymentVoucher(p)
+                    if (info.no == null && info.amount == null) toast("未识别到单号或金额，请手动添加")
+                    else {
+                        vouchers.add(Voucher(info.no, info.amount, info.date))
+                        if (info.no != null) toast("已识别${info.noLabel ?: "单号"}：${info.no}")
+                    }
+                } catch (e: Exception) { toast("识别支付凭证失败：${e.message ?: e}") }
+                finally { busy = false; File(p).delete() }
+            }
+        }
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = tempCameraUri; tempCameraUri = null
+        if (!ok || uri == null) {
+            if (pendingCameraMode == "diff") {
+                val note = pendingDiffNote; pendingDiffNote = null
+                if (note != null) finishSave(note)
+            }
+            return@rememberLauncherForActivityResult
+        }
+        val p = uri.path
+        if (p == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            if (pendingCameraMode == "diff") {
+                pendingCameraMode = "invoice"
+                busy = true; busyText = "正在识别差额票据…"
+                var note = pendingDiffNote ?: ""; pendingDiffNote = null
+                try {
+                    val saved = app.fs.importFile(p); ownedPaths.add(saved); extraPaths.add(saved)
+                    var ticketAmount: Double? = null
+                    try { ticketAmount = app.ocr.recognizeInvoice(saved).amount } catch (_: Exception) {}
+                    val buf = StringBuilder(note)
+                    if (ticketAmount != null) buf.append("（差额票据金额 ¥${fmtMoney(ticketAmount)}）")
+                    toast("差额票据已添加为附件")
+                    busy = false
+                    finishSave(buf.toString())
+                } catch (e: Exception) { busy = false; toast("添加票据失败：${e.message ?: e}"); finishSave(note) }
+                finally { File(p).delete() }
+            } else {
+                importAndProcess(p)
+                File(p).delete()
+            }
+        }
+    }
+
+    fun launchCamera(mode: String) {
+        try {
+            val f = File(activity.cacheDir, "camera_${UUID.randomUUID()}.jpg")
+            f.parentFile?.mkdirs()
+            val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", f)
+            tempCameraUri = uri
+            pendingCameraMode = mode
+            cameraLauncher.launch(uri)
+        } catch (e: Exception) { toast("无法打开相机：${e.message ?: e}") }
+    }
+
+    fun appendNote(s: String) {
+        val cur = notes.trim()
+        notes = if (cur.isEmpty()) s else "$cur；$s"
+    }
+
+    finishSave = fSave@{ extraNote ->
+        if (extraNote != null) appendNote(extraNote)
+        val amt = amountText.trim().toDoubleOrNull()
+        if (title.isBlank() || amt == null) { toast("请填写事项和有效金额"); saving = false; return@fSave }
+        val nos = vouchers.filter { !it.no.isNullOrEmpty() }.map { it.no!! }
+        val amounts = vouchers.filter { !it.no.isNullOrEmpty() }.map { it.amount }
+        val savedPaths = listOfNotNull(filePath, detailPath) + extraPaths
+        val expense = Expense(
+            id = editing?.id, projectId = projectId, category = category, title = title.trim(), amount = amt,
+            date = dayStart(date), vendor = vendor.trim().ifEmpty { null },
+            type = if (filePath == null) ExpenseType.manual else if (FileStore.isImagePath(filePath!!)) ExpenseType.paperInvoice else ExpenseType.pdfInvoice,
+            filePaths = savedPaths, sourceFilePaths = emptyList(),
+            paymentNo = nos.firstOrNull(), paymentNos = nos, paymentAmounts = amounts,
+            dateFrom = dateFrom?.let { dayStart(it) }, dateTo = dateTo?.let { dayStart(it) },
+            fromStation = fromStation.trim().ifEmpty { null }, toStation = toStation.trim().ifEmpty { null },
+            notes = notes.trim().ifEmpty { null }
+        )
+        saved = true
+        val keep = savedPaths.toSet()
+        val owned = ownedPaths.toList()
+        val prev = editing
+        val inv = filePath; val det = detailPath
+        app.scope.launch {
+            try {
+                val eid: Long
+                if (prev == null) eid = app.db.insertExpense(expense)
+                else { app.db.updateExpense(expense); eid = prev.id!! }
+                if (prev != null) {
+                    for (old in (prev.filePaths + prev.sourceFilePaths).distinct()) if (old !in keep) app.fs.delete(old)
+                }
+                for (orphan in owned) if (orphan !in keep) app.fs.delete(orphan)
+                if (inv != null && det != null) {
+                    try {
+                        app.pdf.mergeInvoiceAndDetailInBackground(app.db, app.fs, eid, inv, det, app.fs.newMergedInvoicePath())
+                    } catch (_: Exception) {}
+                }
+            } catch (e: Exception) {
+                for (op in owned) app.fs.delete(op)
+            }
+        }
+        scope.launch { snackbar.showSnackbar("已保存") }
+        onDone()
+    }
+
+    var handleSave: () -> Unit = {}
+    handleSave = hSave@{
+        if (busy || saving) return@hSave
+        val amt = amountText.trim().toDoubleOrNull()
+        if (title.isBlank()) { toast("请填写费用事项"); return@hSave }
+        if (amt == null || amt <= 0.0) { toast("请输入有效金额"); return@hSave }
+        saving = true
+        val voucherSum = vouchers.sumOf { it.amount ?: 0.0 }
+        if (voucherSum > 0 && kotlin.math.abs(amt - voucherSum) >= 0.01) {
+            val d = CompletableDeferred<String?>()
+            diffDeferred = d; diffDialog = amt to voucherSum
+            scope.launch {
+                val action = d.await()
+                diffDeferred = null; diffDialog = null
+                when (action) {
+                    "note" -> finishSave("支付凭证与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - voucherSum))}")
+                    "photo" -> {
+                        pendingDiffNote = "支付凭证与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - voucherSum))}"
+                        pendingCameraMode = "diff"
+                        launchCamera("diff")
+                    }
+                    "ignore" -> finishSave(null)
+                    else -> saving = false
+                }
+            }
+        } else finishSave(null)
+    }
+
+    LaunchedEffect(Unit) { restoreInitial() }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = { Text(if (editing == null) "添加费用" else "编辑费用", fontWeight = FontWeight.W700) },
+                navigationIcon = { IconButton(onClick = { if (!saved) { for (p in ownedPaths) app.fs.delete(p) }; onBack() }) { Icon(Icons.Default.ArrowBack, "返回") } }
+            )
+        },
+        bottomBar = {
+            Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { handleSave() }, enabled = !busy && !saving, modifier = Modifier.fillMaxWidth().padding(16.dp).height(50.dp)) {
+                    Text(if (saving) "正在保存…" else "保存", fontWeight = FontWeight.W700)
+                }
+            }
+        }
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 120.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { if (!busy) pdfPicker.launch(arrayOf("application/pdf")) }, modifier = Modifier.weight(1f), enabled = !busy) {
+                        Text("📄 导入 PDF 发票", fontSize = 13.sp)
+                    }
+                    OutlinedButton(onClick = { if (!busy) launchCamera("invoice") }, modifier = Modifier.weight(1f), enabled = !busy) {
+                        Text("📷 拍照纸质发票", fontSize = 13.sp)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(onClick = { if (!busy) imagePicker.launch("image/png") }, modifier = Modifier.weight(1f)) { Text("🖼 从相册选纸质发票", fontSize = 12.sp) }
+                }
+
+                if (filePath != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("✅", fontSize = 14.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("已添加附件：${if (FileStore.isImagePath(filePath!!)) "发票照片" else "发票 PDF"}（识别结果已预填）",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                            IconButton(onClick = {
+                                val p = filePath; filePath = null
+                                if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
+                            }) { Icon(Icons.Default.Close, "移除", Modifier.size(18.dp)) }
+                        }
+                    }
+                }
+                if (detailPath != null) {
+                    Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("📑", fontSize = 14.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("明细附件：${File(detailPath!!).name}（保存时自动合并）", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton(onClick = {
+                                val p = detailPath; detailPath = null
+                                if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
+                            }) { Icon(Icons.Default.Close, "移除", Modifier.size(18.dp)) }
+                        }
+                    }
+                }
+                if (filePath != null && detailPath == null) {
+                    TextButton(onClick = { if (!busy) detailPicker.launch(arrayOf("application/pdf")) }, enabled = !busy) {
+                        Text(if (isDidi || category == ExpenseCategory.taxi) "📑 导入行程明细附件（滴滴等）" else "📑 导入明细附件（PDF）", fontSize = 13.sp)
+                    }
+                }
+                if (extraPaths.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("附加票据", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    for ((idx, p) in extraPaths.toList().withIndex()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${if (FileStore.isImagePath(p)) "🖼" else "📄"} ${File(p).name}", fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            IconButton(onClick = { extraPaths.remove(p); if (ownedPaths.remove(p)) app.fs.delete(p) }) { Icon(Icons.Default.Close, "移除", Modifier.size(16.dp)) }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("费用事项 *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = amountText, onValueChange = { amountText = it }, label = { Text("金额（元）*") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = vendor, onValueChange = { vendor = it }, label = { Text("开票方 / 商户") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { pickDateInitial = date; dateTarget = DateTarget.MAIN }, modifier = Modifier.fillMaxWidth()) {
+                    Text("发票日期：${fmtDate(date)}", modifier = Modifier.weight(1f))
+                }
+                val showStay = dateFrom != null || dateTo != null || category == ExpenseCategory.hotel
+                if (showStay) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = { pickDateInitial = dateFrom ?: date; dateTarget = DateTarget.FROM }, modifier = Modifier.weight(1f)) {
+                            Text(dateFrom?.let { "入住 ${fmtShortDate(it)}" } ?: "入住日期", fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = { pickDateInitial = dateTo ?: dateFrom ?: date; dateTarget = DateTarget.TO }, modifier = Modifier.weight(1f)) {
+                            Text(dateTo?.let { "退房 ${fmtShortDate(it)}" } ?: "退房日期", fontSize = 12.sp)
+                        }
+                    }
+                }
+                val showRoute = fromStation.isNotBlank() || toStation.isNotBlank() || category == ExpenseCategory.transport
+                if (showRoute) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(value = fromStation, onValueChange = { fromStation = it }, label = { Text("出发站") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = toStation, onValueChange = { toStation = it }, label = { Text("到达站") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("备注") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+
+                Spacer(Modifier.height(16.dp))
+                Text("费用类别", fontWeight = FontWeight.W600)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (c in ExpenseCategory.entries) {
+                        FilterChip(selected = category == c, onClick = { category = c },
+                            label = { Text("${c.emoji} ${c.label}", fontSize = 12.sp) })
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Text("支付凭证", fontWeight = FontWeight.W600)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { if (!busy) voucherPicker.launch("image/*") }, enabled = !busy) { Text("🖼 识别凭证", fontSize = 12.sp) }
+                    OutlinedButton(onClick = { manualVoucherDialog = true }) { Text("＋ 手动添加单号", fontSize = 12.sp) }
+                }
+                if (vouchers.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    for (v in vouchers.toList()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+                            PillTag(v.no ?: "（无单号）", MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(v.amount?.let { "¥${fmtMoney(it)}" } ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { vouchers.remove(v) }) { Text("移除", fontSize = 12.sp) }
+                        }
+                    }
+                    val vsum = vouchers.sumOf { it.amount ?: 0.0 }
+                    val amt = amountText.trim().toDoubleOrNull()
+                    if (vsum > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("凭证合计 ¥${fmtMoney(vsum)}" + (if (amt != null && kotlin.math.abs(amt - vsum) >= 0.01) " · 与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - vsum))}" else ""),
+                            fontSize = 12.sp, color = if (amt != null && kotlin.math.abs(amt - vsum) >= 0.01) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            if (busy) {
+                Surface(color = MaterialTheme.colorScheme.background.copy(alpha = 0.85f), modifier = Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(12.dp))
+                        Text(busyText, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    dateTarget?.let { target ->
+        val st = rememberDatePickerState(initialSelectedDateMillis = pickDateInitial.time)
+        DatePickerDialog(onDismissRequest = { dateTarget = null },
+            confirmButton = { TextButton(onClick = {
+                st.selectedDateMillis?.let { millis ->
+                    val d = Date(millis)
+                    when (target) {
+                        DateTarget.MAIN -> date = d
+                        DateTarget.FROM -> { if (dateTo != null && d.after(dateTo!!)) dateTo = d; dateFrom = d }
+                        DateTarget.TO -> { if (dateFrom != null && d.before(dateFrom!!)) dateFrom = d; dateTo = d }
+                        else -> {}
+                    }
+                }
+                dateTarget = null
+            }) { Text("确定") } },
+            dismissButton = { TextButton(onClick = { dateTarget = null }) { Text("取消") } }
+        ) { DatePicker(st) }
+    }
+
+    if (manualVoucherDialog) {
+        var no by remember { mutableStateOf("") }
+        var vAmt by remember { mutableStateOf("") }
+        var vDate by remember { mutableStateOf<Date?>(null) }
+        var pickVDate by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { manualVoucherDialog = false },
+            title = { Text("手动添加支付凭证") },
+            text = {
+                Column {
+                    OutlinedTextField(value = no, onValueChange = { no = it }, label = { Text("支付单号") }, placeholder = { Text("交易单号 / 转账单号") }, singleLine = true)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(value = vAmt, onValueChange = { vAmt = it }, label = { Text("金额（元，可选）") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(onClick = { pickVDate = true }) { Text(vDate?.let { "交易日期：${fmtDate(it)}" } ?: "交易日期（可选）") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = no.trim(); val a = vAmt.trim().toDoubleOrNull()
+                    if (n.isNotEmpty() || a != null) vouchers.add(Voucher(n.ifEmpty { null }, a, vDate))
+                    manualVoucherDialog = false
+                }) { Text("添加") }
+            },
+            dismissButton = { TextButton(onClick = { manualVoucherDialog = false }) { Text("取消") } }
+        )
+        if (pickVDate) {
+            val st = rememberDatePickerState(initialSelectedDateMillis = (vDate ?: Date()).time)
+            DatePickerDialog(onDismissRequest = { pickVDate = false },
+                confirmButton = { TextButton(onClick = { st.selectedDateMillis?.let { vDate = Date(it) }; pickVDate = false }) { Text("确定") } },
+                dismissButton = { TextButton(onClick = { pickVDate = false }) { Text("取消") } }
+            ) { DatePicker(st) }
+        }
+    }
+
+    val ct = conflictText; val co = conflictOcr
+    if (ct != null && co != null) {
+        ModalBottomSheet(onDismissRequest = {
+            conflictDeferred?.complete(null)
+        }) {
+            Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+                Text("识别结果不一致", fontWeight = FontWeight.W700, fontSize = 17.sp)
+                Text("同一份发票的文本解析与 OCR 结果不同，请选择采用哪一组：", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                ParsedSummary("文本解析", ct, onClick = { conflictDeferred?.complete(ct) })
+                Spacer(Modifier.height(8.dp))
+                ParsedSummary("OCR 识别", co, onClick = { conflictDeferred?.complete(co) })
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = { conflictDeferred?.complete(null) }, modifier = Modifier.fillMaxWidth()) { Text("都不采用，手动填写") }
+            }
+        }
+    }
+
+    diffDialog?.let { (invoice, vsum) ->
+        val diff = kotlin.math.abs(invoice - vsum)
+        AlertDialog(
+            onDismissRequest = { diffDeferred?.complete(null) },
+            title = { Text("支付凭证与发票金额不一致") },
+            text = { Text("发票金额 ¥${fmtMoney(invoice)}，支付凭证合计 ¥${fmtMoney(vsum)}，差额 ¥${fmtMoney(diff)}。\n\n请选择处理方式：") },
+            confirmButton = {
+                TextButton(onClick = { diffDeferred?.complete("photo") }) { Text("📷 补拍票据") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { diffDeferred?.complete("ignore") }) { Text("忽略") }
+                    TextButton(onClick = { diffDeferred?.complete("note") }) { Text("加备注") }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ParsedSummary(label: String, p: ParsedInvoice, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = MaterialTheme.shapes.medium, tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text(label, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.primary)
+            Text("金额：${p.amount?.let { "¥${fmtMoney(it)}" } ?: "—"}", fontSize = 13.sp)
+            Text("日期：${p.date?.let { fmtDate(it) } ?: "—"}", fontSize = 13.sp)
+            Text("开票方：${p.vendor ?: "—"}", fontSize = 13.sp)
+            Text("事项：${p.title ?: "—"}", fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

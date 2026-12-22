@@ -25,7 +25,8 @@ android/.idea/
 *.aab
 
 # 不进入公开仓库的目录/文件
-test/
+# 根目录旧 Dart 测试（原生单测位于 android/app/src/test）
+/test/
 integration_test/
 docs/
 .superpowers/

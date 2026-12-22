@@ -56,7 +56,7 @@ if [ -n "$HITS2" ]; then
 fi
 
 # 4) 必须包含的文件
-for required in README.md LICENSE THIRD_PARTY_NOTICES.md .gitignore pubspec.yaml pubspec.lock android/app/build.gradle.kts; do
+for required in README.md LICENSE THIRD_PARTY_NOTICES.md .gitignore android/app/build.gradle.kts android/version.properties android/gradlew; do
   if [ ! -f "$required" ]; then
     echo "MISSING REQUIRED FILE: $required" >&2
     fail=1

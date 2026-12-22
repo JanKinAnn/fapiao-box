@@ -1,0 +1,331 @@
+package com.tyco.fapiao_box.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tyco.fapiao_box.FapiaoApp
+import com.tyco.fapiao_box.MainActivity
+import com.tyco.fapiao_box.data.Db
+import com.tyco.fapiao_box.model.ProjectType
+import com.tyco.fapiao_box.model.UserState
+import com.tyco.fapiao_box.service.UpdateCheckResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun HomeScreen(
+    activity: MainActivity,
+    onOpenProject: (Long) -> Unit,
+    onNewProject: () -> Unit,
+    onLogin: () -> Unit,
+    onMail: () -> Unit,
+    onAccount: () -> Unit
+) {
+    val app = FapiaoApp.from(activity)
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val snackbar = remember { SnackbarHostState() }
+    var projects by remember { mutableStateOf<List<Db.ProjectSummary>>(emptyList()) }
+    var yearTotal by remember { mutableStateOf(0.0) }
+    var loading by remember { mutableStateOf(true) }
+    var tab by remember { mutableStateOf(0) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var menuOpen by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<Db.ProjectSummary?>(null) }
+    var updateInfo by remember { mutableStateOf<com.tyco.fapiao_box.service.UpdateInfo?>(null) }
+    val user by app.auth.user.collectAsState()
+
+    suspend fun load() {
+        val (p, total) = withContext(Dispatchers.IO) {
+            app.db.listProjects() to app.db.yearTotal(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR))
+        }
+        projects = p; yearTotal = total; loading = false
+    }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { app.auth.restoreLocal() }
+        load()
+    }
+
+    // 自动检查更新（启动 2 秒后，24 小时节流）
+    LaunchedEffect(Unit) {
+        delay(2000)
+        val svc = app.updateService
+        if (!svc.shouldAutoCheck()) return@LaunchedEffect
+        val res = withContext(Dispatchers.IO) {
+            svc.recordCheckAttempt()
+            try { svc.checkForUpdate() } catch (_: Exception) { null }
+        }
+        if (res is UpdateCheckResult.Available && res.info.assetAvailable && svc.shouldAutoPrompt(res.info.version)) {
+            updateInfo = res.info
+        }
+    }
+
+    fun openUrl(url: String) {
+        try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+    }
+
+    fun manualUpdate() {
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { try { app.updateService.checkForUpdate() } catch (e: Exception) { UpdateCheckResult.Failure(app.updateService.currentVersion(), e.message ?: "检查失败") } }
+            when (res) {
+                is UpdateCheckResult.Available -> {
+                    if (res.info.assetAvailable) updateInfo = res.info
+                    else snackbar.showSnackbar("发现新版本 ${res.info.display}，但暂无可用安装包")
+                }
+                is UpdateCheckResult.UpToDate -> snackbar.showSnackbar("当前已是最新版本 ${res.current.display}")
+                is UpdateCheckResult.Failure -> snackbar.showSnackbar("检查更新失败：${res.message}")
+            }
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        containerColor = MaterialTheme.colorScheme.background,
+        floatingActionButton = {
+            val list = projects.filter { it.project.type == if (tab == 0) ProjectType.business else ProjectType.daily }
+            if (!loading && list.isNotEmpty() && !searchOpen) {
+                ExtendedFloatingActionButton(
+                    onClick = onNewProject,
+                    icon = { Icon(Icons.Default.Add, null) },
+                    text = { Text("新建项目") },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = Color.White
+                )
+            }
+        }
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            TopAppBar(
+                title = { Text("发票盒子", fontWeight = FontWeight.W700, fontSize = 19.sp) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                actions = {
+                    IconButton(onClick = { searchOpen = !searchOpen; query = "" }) { Icon(Icons.Default.Search, "搜索项目") }
+                    IconButton(onClick = {
+                        if (app.auth.currentUser() != null) onMail()
+                        else { onLogin() }
+                    }) { Icon(Icons.Default.Email, "邮箱收件") }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(if (user != null) Icons.Default.Person else Icons.Default.MoreVert,
+                                if (user != null) "账号与权益" else "更多")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            val u: UserState? = user
+                            if (u != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(u.email, fontWeight = FontWeight.W600, fontSize = 13.sp)
+                                            Text(if (u.isPaid) "已购权益" else if (u.planExpired) "会员已过期" else "免费版",
+                                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.Person, null) },
+                                    onClick = { menuOpen = false; onAccount() }
+                                )
+                                DropdownMenuItem(text = { Text("账号与权益") }, onClick = { menuOpen = false; onAccount() })
+                                DropdownMenuItem(text = { Text("退出登录") }, onClick = {
+                                    menuOpen = false
+                                    scope.launch { app.auth.logout(); snackbar.showSnackbar("已退出登录") }
+                                })
+                            } else {
+                                DropdownMenuItem(text = { Text("登录") }, onClick = { menuOpen = false; onLogin() })
+                                DropdownMenuItem(text = { Text("注册账号") }, onClick = { menuOpen = false; onLogin() })
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("检查更新") }, onClick = { menuOpen = false; manualUpdate() })
+                            DropdownMenuItem(text = { Text("关于") }, onClick = {
+                                menuOpen = false
+                                val v = app.updateService.currentVersion()
+                                scope.launch { snackbar.showSnackbar("发票盒子 ${v.display} · Kotlin 原生版") }
+                            })
+                        }
+                    }
+                }
+            )
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    placeholder = { Text("搜索项目名称或用途") }, singleLine = true
+                )
+            }
+            if (searchOpen) {
+                val q = query.trim()
+                val results = projects.filter {
+                    q.isEmpty() || it.project.title.contains(q, true) || (it.project.purpose ?: "").contains(q, true)
+                }
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+                    items(results, key = { it.project.id ?: 0L }) { item ->
+                        Surface(
+                            shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                                .combinedClickable(onClick = { onOpenProject(item.project.id!!) })
+                        ) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(item.project.title, fontWeight = FontWeight.W600)
+                                Text("${item.project.type.label} · ${fmtDateRange(item.project.startDate, item.project.endDate)} · ¥${fmtMoney(item.total)}",
+                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    if (results.isEmpty()) item { EmptyState("🔍", "没有匹配的项目", null) }
+                }
+            } else {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 110.dp)) {
+                    item {
+                        SummaryHeaderCard(
+                            header = "${java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)}年未报销总额",
+                            amount = yearTotal,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)
+                        )
+                    }
+                    item {
+                        TabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.background) {
+                            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("出差", fontWeight = if (tab == 0) FontWeight.W700 else FontWeight.W400) })
+                            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("日常", fontWeight = if (tab == 1) FontWeight.W700 else FontWeight.W400) })
+                        }
+                    }
+                    val list = projects.filter { it.project.type == if (tab == 0) ProjectType.business else ProjectType.daily }
+                    if (loading) {
+                        item { Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+                    } else if (list.isEmpty()) {
+                        item {
+                            EmptyState(
+                                icon = if (tab == 0) "✈️" else "🧾",
+                                title = "还没有项目记录",
+                                subtitle = "点击下方按钮，开始记录你的第一个项目",
+                                action = {
+                                    FilledTonalButton(onClick = onNewProject) {
+                                        Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("新建项目")
+                                    }
+                                }
+                            )
+                        }
+                    } else {
+                        item {
+                            Text("项目记录", fontWeight = FontWeight.W700, fontSize = 15.sp,
+                                modifier = Modifier.padding(start = 18.dp, top = 16.dp, bottom = 6.dp))
+                        }
+                        items(list, key = { it.project.id ?: 0L }) { item ->
+                            val p = item.project
+                            Surface(
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 1.dp,
+                                shadowElevation = 1.dp,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .combinedClickable(
+                                        onClick = { onOpenProject(p.id!!) },
+                                        onLongClick = { deleteTarget = item }
+                                    )
+                            ) {
+                                Column(Modifier.padding(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(p.title, fontWeight = FontWeight.W700, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(buildString {
+                                                append(fmtDateRange(p.startDate, p.endDate))
+                                                if (!p.purpose.isNullOrBlank()) append(" · ${p.purpose}")
+                                            }, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text("¥${fmtMoney(item.total)}", fontWeight = FontWeight.W700, fontSize = 17.sp, color = MaterialTheme.colorScheme.primary)
+                                            Text("${item.count} 笔费用", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        PillTag(if (p.reimbursed) "已报销" else "未报销",
+                                            if (p.reimbursed) Color(0xFF2B8A3E) else Color(0xFFE67700))
+                                        Spacer(Modifier.weight(1f))
+                                        Text(if (p.reimbursed) "已报销" else "标记为已报销", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Spacer(Modifier.width(6.dp))
+                                        Switch(checked = p.reimbursed, onCheckedChange = { v ->
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) { app.db.setProjectReimbursed(p.id!!, v) }
+                                                load()
+                                            }
+                                        }, modifier = Modifier.height(26.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    updateInfo?.let { info ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("发现新版本 ${info.display}") },
+            text = { Text(if (info.releaseNotes.isEmpty()) "新版本已发布，建议前往更新。" else info.releaseNotes.take(800)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch(Dispatchers.IO) { app.updateService.markPrompted(info.version) }
+                    updateInfo = null
+                    openUrl(info.releaseUrl)
+                }) { Text("前往更新") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    scope.launch(Dispatchers.IO) { app.updateService.markPrompted(info.version) }
+                    updateInfo = null
+                }) { Text("稍后") }
+            }
+        )
+    }
+
+    deleteTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除项目") },
+            text = { Text("确定删除「${item.project.title}」及其全部费用记录吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val pid = item.project.id!!
+                    deleteTarget = null
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            val exps = app.db.listExpenses(pid)
+                            app.db.deleteProject(pid)
+                            for (e in exps) for (f in (e.filePaths + e.sourceFilePaths).distinct()) app.fs.delete(f)
+                        }
+                        load()
+                    }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }
+        )
+    }
+}

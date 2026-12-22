@@ -1,14 +1,17 @@
-import java.util.Properties
 import java.io.FileInputStream
+import java.util.Properties
 
 plugins {
     id("com.android.application")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
-    id("dev.flutter.flutter-gradle-plugin")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// 读取本地/CI 注入的 release 签名配置（android/key.properties，不入库）。
-// 没有配置时回退到 debug 签名，便于开源贡献者直接本地构建验证。
+val versionProps = Properties()
+FileInputStream(rootProject.file("version.properties")).use { versionProps.load(it) }
+val appVersionName = versionProps.getProperty("VERSION_NAME").trim()
+val appBuildNumber = versionProps.getProperty("BUILD_NUMBER").trim().toInt()
+
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
@@ -19,29 +22,25 @@ val hasReleaseSigning = keystorePropertiesFile.exists() &&
         !(keystoreProperties[it] as String?).isNullOrBlank()
     }
 
+val localProps = Properties()
+val localPropsFile = rootProject.file("local.properties")
+if (localPropsFile.exists()) localPropsFile.inputStream().use { localProps.load(it) }
+val apiBaseUrl = (providers.gradleProperty("apiBaseUrl").orNull
+    ?: localProps.getProperty("api.base.url")
+    ?: System.getenv("API_BASE_URL")
+    ?: "").trim()
+
 android {
     namespace = "com.tyco.fapiao_box"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.tyco.fapiao_box"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        minSdk = 24
+        targetSdk = 36
+        versionName = appVersionName
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
 
     signingConfigs {
@@ -54,6 +53,21 @@ android {
             }
         }
     }
+
+    flavorDimensions += "abi"
+    productFlavors {
+        create("arm64") {
+            dimension = "abi"
+            versionCode = 2000 + appBuildNumber
+            ndk { abiFilters += listOf("arm64-v8a") }
+        }
+        create("x64") {
+            dimension = "abi"
+            versionCode = 4000 + appBuildNumber
+            ndk { abiFilters += listOf("x86_64") }
+        }
+    }
+
     buildTypes {
         release {
             signingConfig = if (hasReleaseSigning) {
@@ -62,13 +76,28 @@ android {
                 logger.warn("未找到 android/key.properties，release 构建将使用 debug 签名（仅用于本地验证）。")
                 signingConfigs.getByName("debug")
             }
-            // Flutter 3.29+ 默认对 release 启用 R8 混淆，会导致
-            // google_mlkit_text_recognition 的 ML Kit 内部类在识别时抛
-            // NPE（Attempt to invoke getClass() on a null object）。
-            // 本应用 Java 层仅含 MainActivity 与 ML Kit 插件，无敏感逻辑，
-            // 混淆收益有限，故禁用 minify/shrink 保证识别稳定。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        debug {
             isMinifyEnabled = false
-            isShrinkResources = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    packaging {
+        resources {
+            excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module")
         }
     }
 }
@@ -79,10 +108,22 @@ kotlin {
     }
 }
 
-flutter {
-    source = "../.."
-}
-
 dependencies {
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.work:work-runtime:2.10.0")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("com.sun.mail:android-mail:1.6.7")
+    implementation("com.sun.mail:android-activation:1.6.7")
+    implementation("androidx.core:core-ktx:1.15.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

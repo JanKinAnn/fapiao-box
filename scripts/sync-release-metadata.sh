@@ -64,11 +64,33 @@ done
 [ -n "$RELEASE_JSON" ] || fail "无法读取 Release：$TAG"
 printf '%s' "$RELEASE_JSON" > "$WORKDIR/release.json"
 
-log "读取标签对应 pubspec.yaml"
-PUBSPEC_PATH="$WORKDIR/pubspec.yaml"
-if ! gh api "repos/${REPO}/contents/pubspec.yaml?ref=${TAG}" \
-  -H "Accept: application/vnd.github.raw+json" > "$PUBSPEC_PATH"; then
-  fail "无法读取 $TAG 的 pubspec.yaml"
+VERSION_FILE="$WORKDIR/version.txt"
+if gh api "repos/${REPO}/contents/android/version.properties?ref=${TAG}" \
+  -H "Accept: application/vnd.github.raw+json" > "$WORKDIR/version.properties" 2>/dev/null; then
+  log "读取标签对应 android/version.properties"
+  python3 - "$WORKDIR/version.properties" "$VERSION_FILE" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding='utf-8').read()
+def get(key):
+    m = re.search(r'^' + key + r'\s*=\s*(\S+)\s*$', text, re.MULTILINE)
+    if not m:
+        raise SystemExit(f'version.properties 缺少 {key}')
+    return m.group(1)
+name = get('VERSION_NAME')
+build = get('BUILD_NUMBER')
+if not re.fullmatch(r'\d+\.\d+\.\d+', name):
+    raise SystemExit(f'VERSION_NAME 格式非法：{name}')
+if not re.fullmatch(r'[1-9]\d*', build):
+    raise SystemExit(f'BUILD_NUMBER 格式非法：{build}')
+open(sys.argv[2], 'w', encoding='utf-8').write(f'version: {name}+{build}\n')
+PY
+else
+  log "（旧版 tag）读取 pubspec.yaml"
+  if ! gh api "repos/${REPO}/contents/pubspec.yaml?ref=${TAG}" \
+    -H "Accept: application/vnd.github.raw+json" > "$WORKDIR/pubspec.yaml"; then
+    fail "无法读取 $TAG 的 version.properties 或 pubspec.yaml"
+  fi
+  cp "$WORKDIR/pubspec.yaml" "$VERSION_FILE"
 fi
 
 log "下载 Release 的 SHA256SUMS.txt"
@@ -86,7 +108,7 @@ done
 
 mkdir -p "$(dirname "$OUT")"
 log "生成元数据 JSON：$OUT"
-python3 - "$WORKDIR/release.json" "$WORKDIR/pubspec.yaml" "$WORKDIR/SHA256SUMS.txt" "$OUT" "$TAG" "$ASSET_PREFIX" "$RELEASE_URL_PREFIX" <<'PY'
+python3 - "$WORKDIR/release.json" "$WORKDIR/version.txt" "$WORKDIR/SHA256SUMS.txt" "$OUT" "$TAG" "$ASSET_PREFIX" "$RELEASE_URL_PREFIX" <<'PY'
 import json
 import re
 import sys
@@ -100,16 +122,16 @@ if release.get('tag_name') != tag:
 pubspec = Path(pubspec_path).read_text(encoding='utf-8')
 match = re.search(r'^version:\s*([^\s#]+)', pubspec, re.MULTILINE)
 if not match:
-    raise SystemExit('pubspec.yaml 未找到 version 字段')
+    raise SystemExit('版本文件未找到 version 字段')
 full_version = match.group(1)
 if '+' not in full_version:
-    raise SystemExit(f'pubspec.yaml 版本缺少 +build 号：{full_version}')
+    raise SystemExit(f'版本缺少 +build 号：{full_version}')
 version_name, build_text = full_version.split('+', 1)
 if not build_text.isdigit() or not version_name:
-    raise SystemExit(f'pubspec.yaml 版本格式非法：{full_version}')
+    raise SystemExit(f'版本格式非法：{full_version}')
 build_number = int(build_text)
 if tag != f'v{version_name}':
-    raise SystemExit(f'标签与 pubspec 版本不一致：{tag} != v{version_name}')
+    raise SystemExit(f'标签与版本不一致：{tag} != v{version_name}')
 
 sums = {}
 for line in Path(sums_path).read_text(encoding='utf-8').splitlines():

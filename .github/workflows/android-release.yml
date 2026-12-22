@@ -30,33 +30,25 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.47.0'
-          channel: stable
-          cache: true
-
       - name: Check public repository safety
         run: bash scripts/check-public-repo.sh
 
-      - name: Validate tag and pubspec version
+      - name: Validate tag and version.properties
         run: |
           set -euo pipefail
-          VERSION_RAW="$(sed -nE 's/^version:[[:space:]]*//p' pubspec.yaml | head -n1 | tr -d ' \t\r')"
-          if [[ ! "$VERSION_RAW" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)$ ]]; then
-            echo "pubspec.yaml version 格式非法（应为 X.Y.Z+N）: $VERSION_RAW" >&2
+          VERSION_NAME="$(sed -nE 's/^VERSION_NAME[[:space:]]*=[[:space:]]*([^[:space:]#]+).*/\1/p' android/version.properties | head -n1)"
+          BUILD_NUMBER="$(sed -nE 's/^BUILD_NUMBER[[:space:]]*=[[:space:]]*([^[:space:]#]+).*/\1/p' android/version.properties | head -n1)"
+          if [[ ! "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION_NAME 格式非法（应为 X.Y.Z）: $VERSION_NAME" >&2
             exit 1
           fi
-          VERSION_NAME="${BASH_REMATCH[1]}"
-          BUILD_NUMBER="${BASH_REMATCH[2]}"
-          if [ "$BUILD_NUMBER" != "$((10#$BUILD_NUMBER))" ]; then
-            echo "buildNumber 不应包含前导零: $BUILD_NUMBER" >&2
+          if [[ ! "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "BUILD_NUMBER 格式非法（正整数且无前导零）: $BUILD_NUMBER" >&2
             exit 1
           fi
           ARM64_VERSION_CODE=$((2000 + 10#$BUILD_NUMBER))
           X64_VERSION_CODE=$((4000 + 10#$BUILD_NUMBER))
-          echo "pubspec version: ${VERSION_NAME}+${BUILD_NUMBER}"
+          echo "native version: ${VERSION_NAME}+${BUILD_NUMBER}"
           echo "ABI versionCode: arm64-v8a=${ARM64_VERSION_CODE}, x86_64=${X64_VERSION_CODE}"
           {
             echo "VERSION_NAME=$VERSION_NAME"
@@ -65,7 +57,7 @@ jobs:
             echo "X64_VERSION_CODE=$X64_VERSION_CODE"
           } >> "$GITHUB_ENV"
           if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION_NAME}" ]; then
-            echo "标签 ${GITHUB_REF_NAME} 与 pubspec version 不匹配，应为 v${VERSION_NAME}" >&2
+            echo "标签 ${GITHUB_REF_NAME} 与版本 ${VERSION_NAME} 不匹配，应为 v${VERSION_NAME}" >&2
             exit 1
           fi
 
@@ -115,21 +107,15 @@ jobs:
           sed -i 's/-Xmx8G -XX:MaxMetaspaceSize=4G/-Xmx4G -XX:MaxMetaspaceSize=1G/' android/gradle.properties
           grep '^org.gradle.jvmargs=' android/gradle.properties
 
-      - name: Install Flutter dependencies
-        run: flutter pub get --enforce-lockfile
-
-      - name: Analyze Dart code
-        run: flutter analyze
-
-      - name: Build release APKs for arm64 and x86_64
+      - name: Run unit tests and build release APKs
         env:
           API_BASE_URL: ${{ secrets.API_BASE_URL }}
         run: |
           set -euo pipefail
-          flutter build apk --release \
-            --split-per-abi \
-            --target-platform android-arm64,android-x64 \
-            --dart-define=API_BASE_URL="$API_BASE_URL"
+          cd android
+          chmod +x gradlew
+          ./gradlew :app:testArm64DebugUnitTest :app:assembleArm64Release :app:assembleX64Release \
+            -PapiBaseUrl="$API_BASE_URL" --console=plain --no-daemon
 
       - name: Remove temporary signing files
         if: always()
@@ -139,18 +125,18 @@ jobs:
       - name: Verify APKs, rename release assets and compute checksums
         run: |
           set -euo pipefail
-          APK_DIR="build/app/outputs/flutter-apk"
-          mapfile -t APKS < <(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' | sort)
+          APK_ROOT="android/app/build/outputs/apk"
+          mapfile -t APKS < <(find "$APK_ROOT" -type f -name '*.apk' | sort)
           if [ "${#APKS[@]}" -ne 2 ]; then
             echo "期望恰好 2 个 APK，实际 ${#APKS[@]} 个: ${APKS[*]}" >&2
             exit 1
           fi
-          for name in app-arm64-v8a-release.apk app-x86_64-release.apk; do
-            if [ ! -s "$APK_DIR/$name" ]; then
-              echo "缺少预期 APK: $APK_DIR/$name" >&2
-              exit 1
-            fi
-          done
+          ARM64_APK="$(find "$APK_ROOT/arm64" -type f -name '*.apk' | head -n1)"
+          X64_APK="$(find "$APK_ROOT/x64" -type f -name '*.apk' | head -n1)"
+          if [ -z "$ARM64_APK" ] || [ -z "$X64_APK" ]; then
+            echo "缺少 arm64 或 x86_64 release APK" >&2
+            exit 1
+          fi
 
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           APKSIGNER="$(find "$SDK/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -n1)"
@@ -159,27 +145,24 @@ jobs:
             echo "未找到 apksigner/aapt（SDK=$SDK）" >&2
             exit 1
           fi
-          for name in app-arm64-v8a-release.apk app-x86_64-release.apk; do
-            "$APKSIGNER" verify --verbose --print-certs "$APK_DIR/$name"
-            case "$name" in
-              app-arm64-v8a-release.apk) expected_code="$ARM64_VERSION_CODE" ;;
-              app-x86_64-release.apk) expected_code="$X64_VERSION_CODE" ;;
-            esac
-            badging="$("$AAPT" dump badging "$APK_DIR/$name" | sed -n '1p')"
+          for pair in "arm64:$ARM64_APK:$ARM64_VERSION_CODE" "x64:$X64_APK:$X64_VERSION_CODE"; do
+            IFS=':' read -r arch apk expected_code <<< "$pair"
+            "$APKSIGNER" verify --verbose --print-certs "$apk"
+            badging="$("$AAPT" dump badging "$apk" | sed -n '1p')"
             echo "$badging"
             if [[ "$badging" != *"versionCode='${expected_code}'"* ]]; then
-              echo "$name 的 versionCode 不是预期的 $expected_code" >&2
+              echo "$arch APK 的 versionCode 不是预期的 $expected_code" >&2
               exit 1
             fi
             if [[ "$badging" != *"versionName='${VERSION_NAME}'"* ]]; then
-              echo "$name 的 versionName 与 pubspec 不一致（期望 $VERSION_NAME）" >&2
+              echo "$arch APK 的 versionName 与 version.properties 不一致（期望 $VERSION_NAME）" >&2
               exit 1
             fi
           done
 
           mkdir -p dist
-          cp "$APK_DIR/app-arm64-v8a-release.apk" dist/fapiao-box-arm64-v8a.apk
-          cp "$APK_DIR/app-x86_64-release.apk" dist/fapiao-box-x86_64.apk
+          cp "$ARM64_APK" dist/fapiao-box-arm64-v8a.apk
+          cp "$X64_APK" dist/fapiao-box-x86_64.apk
           cp assets/release-probe.png dist/release-probe.png
           (
             cd dist
