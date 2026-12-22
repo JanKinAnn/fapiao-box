@@ -765,8 +765,23 @@ class InvoiceParser {
       }
     }
 
+    final timeRe = RegExp(r'\d{1,2}:\d{2}(:\d{2})?');
+    final moneyRe = RegExp(r'(?:[—－−~-]|一)?\d{1,3}(?:,\d{3})*\.\d{2}');
+    // 退款金额常同时出现在「退款记录」与「当前状态」中，取最大值避免重复扣减。
+    double? refund;
+    for (final line in lines) {
+      if (!line.contains('退款')) continue;
+      final cleaned = line.replaceAll(timeRe, '');
+      for (final m in moneyRe.allMatches(cleaned)) {
+        final clean = m.group(0)!.replaceAll(RegExp(r'[^0-9.]'), '');
+        final v = double.tryParse(clean);
+        if (v != null && v > (refund ?? 0)) refund = v;
+      }
+    }
+
     double? amount;
     for (final line in lines.reversed) {
+      if (line.contains('退款')) continue;
       final m = _anyYuan.firstMatch(line);
       if (m != null) {
         amount = _toDouble(m.group(1)!);
@@ -778,9 +793,8 @@ class InvoiceParser {
     // 先剔除时间戳，再在行内搜索金额 token，取最大者
     if (amount == null) {
       final candidates = <double>[];
-      final timeRe = RegExp(r'\d{1,2}:\d{2}(:\d{2})?');
-      final moneyRe = RegExp(r'(?:[—－−~-]|一)?\d{1,3}(?:,\d{3})*\.\d{2}');
       for (final line in lines) {
+        if (line.contains('退款')) continue;
         final cleaned = line.replaceAll(timeRe, '');
         for (final m in moneyRe.allMatches(cleaned)) {
           final clean = m.group(0)!.replaceAll(RegExp(r'[^0-9.]'), '');
@@ -793,10 +807,32 @@ class InvoiceParser {
         amount = candidates.last;
       }
     }
+    if (amount != null && refund != null && refund > 0) {
+      final net = amount - refund;
+      amount = double.parse((net < 0 ? 0 : net).toStringAsFixed(2));
+    }
 
     DateTime? date;
     final dateRe = RegExp(r'(\d{4})[年\-/.](\d{1,2})[月\-/.](\d{1,2})');
+    // 退款账单可能把退款时间排在支付时间之前，优先取支付时间标签对应日期。
+    final payTimeLabelRe = RegExp(r'(支付时间|支付日期|付款时间|付款日期|转账时间)');
+    for (var i = 0; i < lines.length && date == null; i++) {
+      if (!payTimeLabelRe.hasMatch(lines[i])) continue;
+      final dateLines = [lines[i], if (i + 1 < lines.length) lines[i + 1]];
+      for (final line in dateLines) {
+        final m = dateRe.firstMatch(line);
+        if (m != null) {
+          date = _dt(
+            int.parse(m.group(1)!),
+            int.parse(m.group(2)!),
+            int.parse(m.group(3)!),
+          );
+          break;
+        }
+      }
+    }
     for (final line in lines) {
+      if (date != null) break;
       final m = dateRe.firstMatch(line);
       if (m != null) {
         date = _dt(
