@@ -13,12 +13,15 @@
 -dontwarn javax.activation.**
 -dontwarn com.sun.mail.**
 
-# ML Kit 中文文字识别
--keep class com.google.mlkit.vision.text.** { *; }
+# ML Kit 中文文字识别（ComponentDiscovery 依赖接口必须保留）
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_text_common.** { *; }
 -keep class com.google.android.gms.internal.mlkit_vision_text_chinese.** { *; }
 -dontwarn com.google.mlkit.vision.text.devanagari.**
 -dontwarn com.google.mlkit.vision.text.japanese.**
 -dontwarn com.google.mlkit.vision.text.korean.**
 
-# WorkManager worker 通过反射实例化
+# WorkManager worker 通过反射实例化，Room 生成的数据库实现保留无参构造
 -keep class com.tyco.fapiao_box.MailSyncWorker { <init>(...); }
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class androidx.work.impl.WorkDatabase_Impl { <init>(); }

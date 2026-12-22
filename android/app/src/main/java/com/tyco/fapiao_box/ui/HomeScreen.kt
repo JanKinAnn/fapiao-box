@@ -93,7 +93,10 @@ fun HomeScreen(
 
     fun manualUpdate() {
         scope.launch {
+            val progress = launch { snackbar.showSnackbar("正在检查更新…") }
             val res = withContext(Dispatchers.IO) { try { app.updateService.checkForUpdate() } catch (e: Exception) { UpdateCheckResult.Failure(app.updateService.currentVersion(), e.message ?: "检查失败") } }
+            progress.cancel()
+            snackbar.currentSnackbarData?.dismiss()
             when (res) {
                 is UpdateCheckResult.Available -> {
                     if (res.info.assetAvailable) updateInfo = res.info

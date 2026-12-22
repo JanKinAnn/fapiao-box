@@ -6,7 +6,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateListOf
 import androidx.core.content.FileProvider
 import com.tyco.fapiao_box.ui.AppRoot
@@ -20,6 +22,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        )
         handleIntent(intent)
         setContent {
             FapiaoTheme {
@@ -74,8 +80,14 @@ class MainActivity : ComponentActivity() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
         }
-        for (uri in uris.take(50)) {
-            val ext = guessExt(uri) ?: continue
+        // 兼容通过 ClipData / data 传递附件 URI 的分享方
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { if (it !in uris) uris.add(it) }
+        }
+        intent.data?.let { if (it !in uris) uris.add(it) }
+        val fallbackMime = intent.type
+        for (uri in uris.distinct().take(50)) {
+            val ext = guessExt(uri, fallbackMime) ?: continue
             val file = File(cacheDir, "share_${System.currentTimeMillis()}_${UUID.randomUUID()}.$ext")
             try {
                 val copied = contentResolver.openInputStream(uri)?.use { input ->
@@ -99,8 +111,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun guessExt(uri: Uri): String? {
-        val mime = contentResolver.getType(uri)
+    private fun guessExt(uri: Uri, fallbackMime: String? = null): String? {
+        val mime = (try { contentResolver.getType(uri) } catch (_: Exception) { null }) ?: fallbackMime
         val fromMime = when (mime) {
             "application/pdf" -> "pdf"
             "image/png" -> "png"

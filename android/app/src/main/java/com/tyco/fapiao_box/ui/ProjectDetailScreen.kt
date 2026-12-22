@@ -237,7 +237,7 @@ fun ProjectDetailScreen(
                     for ((idx, path) in e.filePaths.withIndex()) {
                         ListTile(
                             leading = { Text(if (FileStore.isImagePath(path)) "🖼" else "📄") },
-                            title = { Text("附件 ${idx + 1} · ${File(path).name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            title = { Text("附件 ${idx + 1} · ${if (idx == 0) "发票" else "明细/附加票据"}（${path.substringAfterLast('.', "").uppercase()}）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             subtitle = { Text(if (idx == 0) "点击预览" else "明细/附加票据，点击预览") },
                             onClick = { selected = null; onPreview(path, e.title, "¥${fmtMoney(e.amount)}", null) }
                         )

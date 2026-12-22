@@ -2,4 +2,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="app_documents" path="." />
     <cache-path name="outbound_shares" path="outbound_shares/" />
+    <cache-path name="camera" path="camera/" />
 </paths>

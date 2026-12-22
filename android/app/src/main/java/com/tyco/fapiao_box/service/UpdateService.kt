@@ -54,9 +54,11 @@ class UpdateService(private val fs: FileStore) {
         Triple("GitHub 直连", "", true)
     )
 
-    fun currentVersion(): AppVersionInfo = AppVersionInfo(
-        normalizeVersion(BuildConfig.VERSION_NAME), BuildConfig.VERSION_CODE.toString()
-    )
+    fun currentVersion(): AppVersionInfo {
+        val code = BuildConfig.VERSION_CODE
+        val build = when (BuildConfig.FLAVOR) { "x64" -> code - 4000; "arm64" -> code - 2000; else -> code }
+        return AppVersionInfo(normalizeVersion(BuildConfig.VERSION_NAME), (if (build > 0) build else code).toString())
+    }
 
     private fun stateFile(): File = fs.updateStateFile()
     private fun readState(): JSONObject = try {

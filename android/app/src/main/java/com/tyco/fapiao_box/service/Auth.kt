@@ -70,7 +70,8 @@ class ApiClient(private val tokenStore: TokenStore) {
             if (err != null) return AuthException(err.optString("code", "UNKNOWN"), err.optString("message", "请求失败"), status)
         } catch (_: Exception) {}
         if (status == 401) return AuthException("UNAUTHORIZED", "登录状态已失效", 401)
-        return AuthException("NETWORK_ERROR", "网络异常，请稍后重试")
+        if (status >= 500) return AuthException("NETWORK_ERROR", "服务器暂时不可用（HTTP $status），请稍后重试", status)
+        return AuthException("NETWORK_ERROR", "请求失败（HTTP $status），请检查网络或稍后重试", status)
     }
 
     private fun request(method: String, path: String, body: JSONObject? = null, auth: Boolean = true): JSONObject? {

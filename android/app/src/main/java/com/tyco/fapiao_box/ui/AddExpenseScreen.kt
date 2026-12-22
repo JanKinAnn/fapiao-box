@@ -1,6 +1,7 @@
 package com.tyco.fapiao_box.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -87,6 +88,7 @@ fun AddExpenseScreen(
     var pendingDiffNote by remember { mutableStateOf<String?>(null) }
     var pendingCameraMode by remember { mutableStateOf("invoice") } // invoice | diff
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var tempCameraFile by remember { mutableStateOf<File?>(null) }
     var pickDateInitial by remember { mutableStateOf(Date()) }
 
     fun toast(msg: String) { scope.launch { snackbar.showSnackbar(msg) } }
@@ -170,11 +172,11 @@ fun AddExpenseScreen(
         val old = filePath
         val isPdf = !FileStore.isImagePath(path)
         if (!isPdf) {
-            val parsed = app.ocr.recognizeInvoice(path)
+            val parsed = withContext(Dispatchers.IO) { app.ocr.recognizeInvoice(path) }
             if (parsed.amount == null && parsed.date == null) toastFn("未识别到金额/日期，请手动填写")
             applyParsed(parsed, path)
         } else {
-            val preText = app.pdf.extractText(path)
+            val preText = withContext(Dispatchers.IO) { app.pdf.extractText(path) }
             if (InvoiceParser.isNonInvoiceDocument(preText)) {
                 toastFn("该文件是结账单等非发票文件，未自动填写")
                 app.fs.delete(path); ownedPaths.remove(path)
@@ -185,7 +187,7 @@ fun AddExpenseScreen(
             if (textParsed.amount == null || textParsed.date == null) {
                 try {
                     busyText = "正在识别扫描件…"
-                    ocrParsed = app.ocr.recognizePdfInvoice(path)
+                    ocrParsed = withContext(Dispatchers.IO) { app.ocr.recognizePdfInvoice(path) }
                 } catch (_: Exception) {}
             }
             val chosen: ParsedInvoice = if (ocrParsed != null && !InvoiceParser.isConsistent(textParsed, ocrParsed)) {
@@ -205,7 +207,7 @@ fun AddExpenseScreen(
 
     attachDetail = aDet@{ path: String, toastFn: (String) -> Unit ->
         val old = detailPath
-        val text = app.pdf.extractText(path)
+        val text = withContext(Dispatchers.IO) { app.pdf.extractText(path) }
         val parsed = InvoiceParser.parseEInvoice(text)
         if (!InvoiceParser.looksLikeDetailSheet(text)) toastFn("该 PDF 看起来不是明细附件，请确认")
         detailPath = path
@@ -283,7 +285,7 @@ fun AddExpenseScreen(
             scope.launch {
                 busy = true; busyText = "正在识别支付凭证…"
                 try {
-                    val info: PaymentVoucherInfo = app.ocr.recognizePaymentVoucher(p)
+                    val info: PaymentVoucherInfo = withContext(Dispatchers.IO) { app.ocr.recognizePaymentVoucher(p) }
                     if (info.no == null && info.amount == null) toast("未识别到单号或金额，请手动添加")
                     else {
                         vouchers.add(Voucher(info.no, info.amount, info.date))
@@ -295,48 +297,73 @@ fun AddExpenseScreen(
         }
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = tempCameraUri; tempCameraUri = null
-        if (!ok || uri == null) {
-            if (pendingCameraMode == "diff") {
+        val file = tempCameraFile; tempCameraFile = null; tempCameraUri = null
+        val mode = pendingCameraMode
+        if (!ok || file == null) {
+            pendingCameraMode = "invoice"
+            file?.delete()
+            if (mode == "diff") {
                 val note = pendingDiffNote; pendingDiffNote = null
                 if (note != null) finishSave(note)
             }
             return@rememberLauncherForActivityResult
         }
-        val p = uri.path
-        if (p == null) return@rememberLauncherForActivityResult
+        val p = file.absolutePath
         scope.launch {
-            if (pendingCameraMode == "diff") {
-                pendingCameraMode = "invoice"
-                busy = true; busyText = "正在识别差额票据…"
-                var note = pendingDiffNote ?: ""; pendingDiffNote = null
-                try {
-                    val saved = app.fs.importFile(p); ownedPaths.add(saved); extraPaths.add(saved)
-                    var ticketAmount: Double? = null
-                    try { ticketAmount = app.ocr.recognizeInvoice(saved).amount } catch (_: Exception) {}
-                    val buf = StringBuilder(note)
-                    if (ticketAmount != null) buf.append("（差额票据金额 ¥${fmtMoney(ticketAmount)}）")
-                    toast("差额票据已添加为附件")
-                    busy = false
-                    finishSave(buf.toString())
-                } catch (e: Exception) { busy = false; toast("添加票据失败：${e.message ?: e}"); finishSave(note) }
-                finally { File(p).delete() }
-            } else {
-                importAndProcess(p)
-                File(p).delete()
-            }
+            try {
+                when (mode) {
+                    "diff" -> {
+                        pendingCameraMode = "invoice"
+                        busy = true; busyText = "正在识别差额票据…"
+                        var note = pendingDiffNote ?: ""; pendingDiffNote = null
+                        try {
+                            val saved = app.fs.importFile(p); ownedPaths.add(saved); extraPaths.add(saved)
+                            var ticketAmount: Double? = null
+                            try { ticketAmount = withContext(Dispatchers.IO) { app.ocr.recognizeInvoice(saved).amount } } catch (_: Exception) {}
+                            val buf = StringBuilder(note)
+                            if (ticketAmount != null) buf.append("（差额票据金额 ¥${fmtMoney(ticketAmount)}）")
+                            toast("差额票据已添加为附件")
+                            busy = false
+                            finishSave(buf.toString())
+                        } catch (e: Exception) { busy = false; toast("添加票据失败：${e.message ?: e}"); finishSave(note) }
+                    }
+                    "voucher" -> {
+                        pendingCameraMode = "invoice"
+                        busy = true; busyText = "正在识别支付凭证…"
+                        try {
+                            val info: PaymentVoucherInfo = withContext(Dispatchers.IO) { app.ocr.recognizePaymentVoucher(p) }
+                            if (info.no == null && info.amount == null) toast("未识别到单号或金额，请手动添加")
+                            else {
+                                vouchers.add(Voucher(info.no, info.amount, info.date))
+                                if (info.no != null) toast("已识别${info.noLabel ?: "单号"}：${info.no}")
+                            }
+                        } catch (e: Exception) { toast("识别支付凭证失败：${e.message ?: e}") }
+                        finally { busy = false }
+                    }
+                    else -> {
+                        pendingCameraMode = "invoice"
+                        importAndProcess(p)
+                    }
+                }
+            } finally { file.delete() }
         }
     }
 
     fun launchCamera(mode: String) {
+        var f: File? = null
         try {
-            val f = File(activity.cacheDir, "camera_${UUID.randomUUID()}.jpg")
-            f.parentFile?.mkdirs()
+            val dir = File(activity.cacheDir, "camera").apply { mkdirs() }
+            f = File(dir, "camera_${UUID.randomUUID()}.jpg")
             val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", f)
             tempCameraUri = uri
+            tempCameraFile = f
             pendingCameraMode = mode
             cameraLauncher.launch(uri)
-        } catch (e: Exception) { toast("无法打开相机：${e.message ?: e}") }
+        } catch (e: Exception) {
+            f?.delete()
+            tempCameraUri = null; tempCameraFile = null; pendingCameraMode = "invoice"
+            toast("无法打开相机：${e.message ?: e}")
+        }
     }
 
     fun appendNote(s: String) {
@@ -418,6 +445,13 @@ fun AddExpenseScreen(
 
     LaunchedEffect(Unit) { restoreInitial() }
 
+    BackHandler {
+        if (!busy) {
+            if (!saved) for (p in ownedPaths) app.fs.delete(p)
+            onBack()
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -446,7 +480,7 @@ fun AddExpenseScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton(onClick = { if (!busy) imagePicker.launch("image/png") }, modifier = Modifier.weight(1f)) { Text("🖼 从相册选纸质发票", fontSize = 12.sp) }
+                    TextButton(onClick = { if (!busy) imagePicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("🖼 从相册选纸质发票", fontSize = 12.sp) }
                 }
 
                 if (filePath != null) {
@@ -469,7 +503,7 @@ fun AddExpenseScreen(
                         Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("📑", fontSize = 14.sp)
                             Spacer(Modifier.width(8.dp))
-                            Text("明细附件：${File(detailPath!!).name}（保存时自动合并）", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("明细附件：已添加（保存时自动合并）", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             IconButton(onClick = {
                                 val p = detailPath; detailPath = null
                                 if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
@@ -487,7 +521,7 @@ fun AddExpenseScreen(
                     Text("附加票据", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     for ((idx, p) in extraPaths.toList().withIndex()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${if (FileStore.isImagePath(p)) "🖼" else "📄"} ${File(p).name}", fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${if (FileStore.isImagePath(p)) "🖼" else "📄"} 附加票据 ${idx + 1}（${if (FileStore.isImagePath(p)) "图片" else "PDF"}）", fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             IconButton(onClick = { extraPaths.remove(p); if (ownedPaths.remove(p)) app.fs.delete(p) }) { Icon(Icons.Default.Close, "移除", Modifier.size(16.dp)) }
                         }
                     }
@@ -540,8 +574,9 @@ fun AddExpenseScreen(
                 Spacer(Modifier.height(16.dp))
                 Text("支付凭证", fontWeight = FontWeight.W600)
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { if (!busy) voucherPicker.launch("image/*") }, enabled = !busy) { Text("🖼 识别凭证", fontSize = 12.sp) }
+                    OutlinedButton(onClick = { if (!busy) launchCamera("voucher") }, enabled = !busy) { Text("📷 拍照凭证", fontSize = 12.sp) }
                     OutlinedButton(onClick = { manualVoucherDialog = true }) { Text("＋ 手动添加单号", fontSize = 12.sp) }
                 }
                 if (vouchers.isNotEmpty()) {
