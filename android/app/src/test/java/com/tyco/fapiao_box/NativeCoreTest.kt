@@ -573,4 +573,22 @@ G1234
         // 超过 50 封只取最新的 50 封
         assertEquals((51L..100L).toList(), MailService.selectUidsToImport((1L..100L).toList(), emptySet()))
     }
+
+    @Test
+    fun sanitizeOriginalNameKeepsRealNamesAndStripsPaths() {
+        val raw = "dzfp_25432000000065557738_中国人民解放军63672部队_20250520172218.pdf"
+        assertEquals(raw, MailService.sanitizeOriginalName(raw, ".pdf"))
+        assertEquals("报销发票.pdf", MailService.sanitizeOriginalName("attachments/子目录/报销发票.pdf", ".pdf"))
+        assertEquals("invoice.pdf", MailService.sanitizeOriginalName("..\\..\\invoice.pdf", ".pdf"))
+        assertEquals("附件.pdf", MailService.sanitizeOriginalName("   ", ".pdf"))
+        assertEquals("附件.pdf", MailService.sanitizeOriginalName(null, ".pdf"))
+        assertEquals("invoice.pdf", MailService.sanitizeOriginalName("invoice", ".pdf"))
+        assertEquals("报表.ofd", MailService.sanitizeOriginalName("folder/报表.ofd", ".ofd"))
+        val longName = "发".repeat(220) + ".pdf"
+        val cleaned = MailService.sanitizeOriginalName(longName, ".pdf")
+        assertEquals(180, cleaned.length)
+        assertEquals(true, cleaned.endsWith(".pdf"))
+        val ctrl = MailService.sanitizeOriginalName("a\u0000b\nc.pdf", ".pdf")
+        assertEquals(true, ctrl.contains("_b_c.pdf"))
+    }
 }

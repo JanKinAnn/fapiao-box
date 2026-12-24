@@ -164,7 +164,7 @@ fun MailInboxScreen(
                             contentPadding = PaddingValues(horizontal = 0.dp),
                             leading = { Text(if (FileStore.isImagePath(a.path)) "🖼" else "📄") },
                             title = { Text("${attachmentLabel(a.kind)} ${i + 1}", fontSize = 14.sp) },
-                            subtitle = { Text(File(a.path).name, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            subtitle = { Text(a.originalName.ifBlank { File(a.path).name }, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                         )
                     }
                     if (importable.isNotEmpty()) {

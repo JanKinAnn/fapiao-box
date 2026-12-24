@@ -8,8 +8,8 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.tyco.fapiao_box.model.*
 import java.util.Date
 
-/** SQLite 数据访问（原生版 v12：v11 基础上增加开票日期 invoice_date 并清理日常项目的补助）。 */
-class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpenHelper(context, databaseName, null, 12) {
+/** SQLite 数据访问（v13：mail_attachments 增加附件原始文件名 original_name）。 */
+class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpenHelper(context, databaseName, null, 13) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.execSQL("PRAGMA foreign_keys = ON")
@@ -19,7 +19,7 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
         db.execSQL("CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, purpose TEXT, start_date TEXT NOT NULL, end_date TEXT, type TEXT NOT NULL DEFAULT 'business', reimbursed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)")
         db.execSQL("CREATE TABLE expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, category TEXT NOT NULL, title TEXT NOT NULL, amount REAL NOT NULL, date TEXT NOT NULL, invoice_date TEXT, vendor TEXT, type TEXT NOT NULL, file_paths TEXT NOT NULL DEFAULT '', payment_no TEXT, payment_nos TEXT NOT NULL DEFAULT '', payment_amounts TEXT NOT NULL DEFAULT '', source_file_paths TEXT NOT NULL DEFAULT '', date_from TEXT, date_to TEXT, from_station TEXT, to_station TEXT, notes TEXT)")
         db.execSQL("CREATE TABLE mails (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, subject TEXT, sender TEXT, received_at TEXT, imported INTEGER NOT NULL DEFAULT 0, links TEXT, UNIQUE(uid))")
-        db.execSQL("CREATE TABLE mail_attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id INTEGER NOT NULL REFERENCES mails(id) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'unknown')")
+        db.execSQL("CREATE TABLE mail_attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id INTEGER NOT NULL REFERENCES mails(id) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'unknown', original_name TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE mail_deleted (uid INTEGER PRIMARY KEY)")
         db.execSQL("CREATE TABLE mail_scanned (uid INTEGER PRIMARY KEY)")
     }
@@ -69,6 +69,11 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
             }
             // 早期版本可能给日常项目生成过差旅补助，升级时清理。
             db.execSQL("DELETE FROM expenses WHERE category='allowance' AND project_id IN (SELECT id FROM projects WHERE type='daily')")
+        }
+        if (oldVersion < 13) {
+            if (tableExists(db, "mail_attachments") && "original_name" !in columns(db, "mail_attachments")) {
+                db.execSQL("ALTER TABLE mail_attachments ADD COLUMN original_name TEXT NOT NULL DEFAULT ''")
+            }
         }
     }
 
@@ -286,9 +291,9 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
         }
     }
 
-    fun insertMailAttachment(mailId: Long, path: String, kind: String) {
+    fun insertMailAttachment(mailId: Long, path: String, kind: String, originalName: String = "") {
         writableDatabase.insert("mail_attachments", null, ContentValues().apply {
-            put("mail_id", mailId); put("path", path); put("kind", kind)
+            put("mail_id", mailId); put("path", path); put("kind", kind); put("original_name", originalName)
         })
     }
 
@@ -319,12 +324,12 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
         return out
     }
 
-    data class MailAttachment(val id: Long, val mailId: Long, val path: String, val kind: String)
+    data class MailAttachment(val id: Long, val mailId: Long, val path: String, val kind: String, val originalName: String = "")
 
     fun mailAttachments(mailId: Long): List<MailAttachment> {
         val out = mutableListOf<MailAttachment>()
         writableDatabase.query("mail_attachments", null, "mail_id = ?", arrayOf(mailId.toString()), null, null, "id ASC").use { c ->
-            while (c.moveToNext()) out.add(MailAttachment(c.getLong(c.getColumnIndexOrThrow("id")), c.getLong(c.getColumnIndexOrThrow("mail_id")), c.getString(c.getColumnIndexOrThrow("path")), c.getString(c.getColumnIndexOrThrow("kind"))))
+            while (c.moveToNext()) out.add(MailAttachment(c.getLong(c.getColumnIndexOrThrow("id")), c.getLong(c.getColumnIndexOrThrow("mail_id")), c.getString(c.getColumnIndexOrThrow("path")), c.getString(c.getColumnIndexOrThrow("kind")), str(c, "original_name") ?: ""))
         }
         return out
     }
@@ -384,7 +389,7 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
         // 撤销删除：重新插入 mails 记录（uid 唯一；不存在才插入），并恢复附件关联与已导入标记
         val newId = insertMail(mail.uid, mail.subject ?: "", mail.sender ?: "", parseIsoDate(mail.receivedAt) ?: Date(), mail.links?.split("\n"))
         if (newId != null) {
-            for (a in attachments) insertMailAttachment(newId, a.path, a.kind)
+            for (a in attachments) insertMailAttachment(newId, a.path, a.kind, a.originalName)
             if (mail.imported) markMailImported(newId)
         }
         writableDatabase.delete("mail_deleted", "uid = ?", arrayOf(mail.uid.toString()))

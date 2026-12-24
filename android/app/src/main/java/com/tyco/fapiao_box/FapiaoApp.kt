@@ -1,12 +1,16 @@
 package com.tyco.fapiao_box
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.os.Bundle
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.Constraints
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.tyco.fapiao_box.data.Db
@@ -25,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class FapiaoApp : Application() {
     lateinit var db: Db
@@ -38,6 +43,8 @@ class FapiaoApp : Application() {
     lateinit var updateService: UpdateService
     lateinit var mailService: MailService
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var startedActivityCount = 0
+    private val lastForegroundSyncAt = AtomicLong(0L)
 
     override fun onCreate() {
         super.onCreate()
@@ -66,17 +73,48 @@ class FapiaoApp : Application() {
     private fun scheduleMailSync() {
         scope.launch {
             try {
-                // 接管旧 Flutter WorkManager 的 mail_sync：先取消旧任务，再以 KEEP 注册原生周期任务
-                val op = WorkManager.getInstance(applicationContext).cancelUniqueWork("mail_sync")
-                try { op.result.get() } catch (_: Exception) {}
-                // 等待取消落库后再入队，避免 KEEP 撞上待取消的旧任务
-                val req = PeriodicWorkRequestBuilder<MailSyncWorker>(30, TimeUnit.MINUTES)
+                // 静置周期同步：15 分钟（WorkManager 周期任务最小间隔）；UPDATE 把老版本 30 分钟任务原地更新为 15 分钟
+                val req = PeriodicWorkRequestBuilder<MailSyncWorker>(15, TimeUnit.MINUTES)
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                     .build()
                 WorkManager.getInstance(applicationContext)
-                    .enqueueUniquePeriodicWork("mail_sync", ExistingPeriodicWorkPolicy.KEEP, req)
+                    .enqueueUniquePeriodicWork("mail_sync", ExistingPeriodicWorkPolicy.UPDATE, req)
             } catch (_: Exception) {}
         }
+        registerForegroundMailSync()
+    }
+
+    /** 冷启动或切回前台（started Activity 数 0→1）时自动触发一次邮箱同步。 */
+    private fun registerForegroundMailSync() {
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                startedActivityCount++
+                if (startedActivityCount == 1) enqueueForegroundMailSync()
+            }
+            override fun onActivityStopped(activity: Activity) {
+                startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+    }
+
+    /** 立即排入一次唯一邮箱同步任务：要求网络连接，并发重复入队自动去重，30s 节流避免快速切换界面频繁触发。 */
+    fun enqueueForegroundMailSync(minIntervalMs: Long = 30_000L) {
+        val now = System.currentTimeMillis()
+        val prev = lastForegroundSyncAt.get()
+        if (now - prev < minIntervalMs) return
+        if (!lastForegroundSyncAt.compareAndSet(prev, now)) return
+        try {
+            val req = OneTimeWorkRequestBuilder<MailSyncWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            WorkManager.getInstance(applicationContext)
+                .enqueueUniqueWork("mail_sync_foreground", ExistingWorkPolicy.KEEP, req)
+        } catch (_: Exception) {}
     }
 
     companion object {
@@ -94,6 +132,8 @@ class MailSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
         return try {
             val app = FapiaoApp.from(applicationContext)
             app.auth.restoreLocal()
+            // 未登录时无需刷新用户信息或拉取邮箱，直接结束
+            if (!app.auth.isAuthenticated || !app.api.isConfigured) return Result.success()
             val res = app.mailService.sync()
             if (res.error != null && res.retryable) Result.retry() else Result.success()
         } catch (_: Exception) {

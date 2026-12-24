@@ -3,6 +3,8 @@ package com.tyco.fapiao_box.service
 import com.tyco.fapiao_box.data.Db
 import com.tyco.fapiao_box.data.FileStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -31,8 +33,10 @@ class MailService(
     private val db: Db, private val fs: FileStore, private val pdf: PdfService, private val auth: AuthService
 ) {
     private val parseSession: Session by lazy { Session.getInstance(Properties()) }
+    private val syncMutex = Mutex()
 
-    suspend fun sync(): MailSyncResult = withContext(Dispatchers.IO) {
+    suspend fun sync(): MailSyncResult = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
         // 更新 auth.user（收件页顶部「收票邮箱：$addr」读的就是它）；内部已吞异常，仅 sessionExpired 才 clearLocal()
         auth.refreshUser()
         if (auth.user.value == null) return@withContext MailSyncResult(0, "请先登录账号", false)
@@ -90,6 +94,7 @@ class MailService(
         } catch (e: Exception) {
             MailSyncResult(0, e.message ?: e.toString(), true)
         }
+            }
     }
 
     private fun importMessage(message: MimeMessage, uid: Long): Boolean {
@@ -98,18 +103,21 @@ class MailService(
         val sender = if (from == null) "" else "${from.personal ?: ""} <${from.address ?: ""}>"
         val bodyText = StringBuilder()
         val attachments = mutableListOf<String>()
-        collectParts(message, bodyText, attachments)
+        val originalNames = mutableListOf<String>()
+        collectParts(message, bodyText, attachments, originalNames)
         val links = extractLinks(bodyText.toString(), subject)
 
         val kinds = mutableListOf<String>()
         val kept = mutableListOf<String>()
-        for (a in attachments) {
-            if (!a.lowercase().endsWith(".pdf")) { kept.add(a); kinds.add("unknown"); continue }
+        val keptNames = mutableListOf<String>()
+        for (i in attachments.indices) {
+            val a = attachments[i]
+            if (!a.lowercase().endsWith(".pdf")) { kept.add(a); keptNames.add(originalNames[i]); kinds.add("unknown"); continue }
             try {
                 val text = pdf.extractText(a)
                 if (InvoiceParser.isNonInvoiceDocument(text)) { fs.delete(a); continue }
-                kept.add(a); kinds.add(if (InvoiceParser.looksLikeDetailSheet(text)) "detail" else "invoice")
-            } catch (_: Exception) { kept.add(a); kinds.add("unknown") }
+                kept.add(a); keptNames.add(originalNames[i]); kinds.add(if (InvoiceParser.looksLikeDetailSheet(text)) "detail" else "invoice")
+            } catch (_: Exception) { kept.add(a); keptNames.add(originalNames[i]); kinds.add("unknown") }
         }
         val finalLinks = if (links.isNotEmpty()) links else extractFallbackLinks(bodyText.toString())
         // 只有「无有效附件 + 无链接 + 连主题都没有」的纯空邮件才丢弃；其余都保留进列表
@@ -121,7 +129,7 @@ class MailService(
         val mailId = db.insertMail(uid, subject, sender, receivedAt, finalLinks)
         if (mailId == null) { attachments.forEach { fs.delete(it) }; return false }
         try {
-            for (i in kept.indices) db.insertMailAttachment(mailId, kept[i], kinds[i])
+            for (i in kept.indices) db.insertMailAttachment(mailId, kept[i], kinds[i], keptNames[i])
         } catch (e: Exception) {
             attachments.forEach { fs.delete(it) }
             runCatching { db.deleteMailForRetry(mailId, uid) }
@@ -130,7 +138,7 @@ class MailService(
         return true
     }
 
-    private fun collectParts(part: Part, bodyText: StringBuilder, attachments: MutableList<String>) {
+    private fun collectParts(part: Part, bodyText: StringBuilder, attachments: MutableList<String>, originalNames: MutableList<String>) {
         if (attachments.size >= 50) return
         try {
             val disposition = try { part.disposition } catch (_: Exception) { null }
@@ -139,23 +147,23 @@ class MailService(
                 val mp = part.content as? Multipart ?: return
                 for (i in 0 until mp.count) {
                     val bp = mp.getBodyPart(i)
-                    if (bp.isMimeType("multipart/*") || bp.contentType.lowercase().startsWith("multipart/")) collectParts(bp, bodyText, attachments)
-                    else handleLeaf(bp, bodyText, attachments)
+                    if (bp.isMimeType("multipart/*") || bp.contentType.lowercase().startsWith("multipart/")) collectParts(bp, bodyText, attachments, originalNames)
+                    else handleLeaf(bp, bodyText, attachments, originalNames)
                 }
             } else if (part.isMimeType("text/*") && fileName == null && disposition != Part.ATTACHMENT) {
                 val t = try { part.content as? String ?: part.inputStream.bufferedReader().use { it.readText() } } catch (_: Exception) { null }
                 if (!t.isNullOrEmpty()) bodyText.append(t).append("\n")
             } else if (fileName != null || disposition == Part.ATTACHMENT) {
                 val bytes = try { part.inputStream.use { it.readBytes() } } catch (_: Exception) { ByteArray(0) }
-                if (bytes.isNotEmpty()) expandAttachment(bytes, fileName, attachments)
+                if (bytes.isNotEmpty()) expandAttachment(bytes, fileName, attachments, originalNames)
             }
         } catch (_: Exception) {}
     }
 
-    private fun handleLeaf(bp: BodyPart, bodyText: StringBuilder, attachments: MutableList<String>) {
+    private fun handleLeaf(bp: BodyPart, bodyText: StringBuilder, attachments: MutableList<String>, originalNames: MutableList<String>) {
         val fileName = try { bp.fileName?.let { MimeUtility.decodeText(it) } } catch (_: Exception) { bp.fileName }
         val disposition = try { bp.disposition } catch (_: Exception) { null }
-        if (bp.isMimeType("multipart/*")) { collectParts(bp, bodyText, attachments); return }
+        if (bp.isMimeType("multipart/*")) { collectParts(bp, bodyText, attachments, originalNames); return }
         if (bp.isMimeType("text/*") && fileName == null && disposition != Part.ATTACHMENT) {
             val t = try { bp.content as? String ?: bp.inputStream.bufferedReader().use { it.readText() } } catch (_: Exception) { null }
             if (!t.isNullOrEmpty()) bodyText.append(t).append("\n")
@@ -163,18 +171,20 @@ class MailService(
         }
         if (fileName == null && disposition != Part.ATTACHMENT) return
         val bytes = try { bp.inputStream.use { it.readBytes() } } catch (_: Exception) { ByteArray(0) }
-        if (bytes.isNotEmpty()) expandAttachment(bytes, fileName, attachments)
+        if (bytes.isNotEmpty()) expandAttachment(bytes, fileName, attachments, originalNames)
     }
 
-    private fun expandAttachment(bytes: ByteArray, name: String?, out: MutableList<String>) {
+    private fun expandAttachment(bytes: ByteArray, name: String?, out: MutableList<String>, outNames: MutableList<String>) {
         val maxFiles = 50; val maxArchiveBytes = 32 * 1024 * 1024; val maxExpandedBytes = 128L * 1024 * 1024
         val seen = mutableSetOf<String>()
         var expandedBytes = 0L
         val imageExts = listOf(".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
-        fun add(b: ByteArray, ext: String) {
+        fun add(b: ByteArray, ext: String, rawName: String?) {
             if (out.size >= maxFiles || expandedBytes + b.size > maxExpandedBytes) return
-            out.add(fs.saveMailAttachment(b, ext)); expandedBytes += b.size
+            out.add(fs.saveMailAttachment(b, ext))
+            outNames.add(sanitizeOriginalName(rawName, ext))
+            expandedBytes += b.size
         }
         fun isPdf(b: ByteArray) = b.size > 5 && b[0] == 0x25.toByte() && b[1] == 0x50.toByte() && b[2] == 0x44.toByte() && b[3] == 0x46.toByte()
         fun isZip(b: ByteArray) = b.size > 4 && b[0] == 0x50.toByte() && b[1] == 0x4B.toByte()
@@ -212,16 +222,16 @@ class MailService(
             val lower = (n ?: "").lowercase()
             val ext = if (lower.contains('.')) "." + lower.substringAfterLast('.') else ""
             // OFD 电子发票本质是 ZIP 容器：必须先按扩展名原样保留，避免落到下方 isZip 被当 ZIP 解开
-            if (ext == ".ofd") { add(b, ".ofd"); return@wlk }
+            if (ext == ".ofd") { add(b, ".ofd", n); return@wlk }
             val isDecor = ext in imageExts && (Regex("""^[a-z0-9]+@[a-z0-9.]+\.(png|jpe?g)${'$'}""").matches(lower) || b.size < 8 * 1024)
             if (isDecor) return@wlk
-            if (ext == ".pdf" || ext in imageExts) { add(b, ext); return@wlk }
+            if (ext == ".pdf" || ext in imageExts) { add(b, ext, n); return@wlk }
             if (ext == ".zip") { unzip(b, depth); return@wlk }
             when {
-                isPdf(b) -> add(b, ".pdf")
+                isPdf(b) -> add(b, ".pdf", n)
                 isZip(b) -> unzip(b, depth)
-                b.size > 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> add(b, ".jpg")
-                b.size > 8 && b[0] == 0x89.toByte() && b[1] == 0x50.toByte() && b[2] == 0x4E.toByte() && b[3] == 0x47.toByte() -> add(b, ".png")
+                b.size > 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> add(b, ".jpg", n)
+                b.size > 8 && b[0] == 0x89.toByte() && b[1] == 0x50.toByte() && b[2] == 0x4E.toByte() && b[3] == 0x47.toByte() -> add(b, ".png", n)
             }
         }
         walk(bytes, name, 0)
@@ -258,6 +268,29 @@ class MailService(
     }
 
     companion object {
+        /**
+         * 清洗附件原始文件名（仅用于展示/记录元数据，磁盘仍存 UUID 文件）：
+         * 去掉路径目录部分、控制字符、首尾点与空白，过长截断保留扩展名；为空给默认名。
+         */
+        fun sanitizeOriginalName(rawName: String?, ext: String): String {
+            val cleanExt = ext.trim().let { if (it.isNotEmpty() && !it.startsWith('.')) ".$it" else it }.lowercase()
+            var base = (rawName ?: "").replace('\\', '/').substringAfterLast('/')
+            base = base.map { c -> if (c.code < 32 || c.code == 127) '_' else c }.joinToString("")
+            base = base.trim().trim('.').trim()
+            if (base.isEmpty()) base = "附件"
+            if (cleanExt.isNotEmpty() && !base.lowercase().endsWith(cleanExt)) {
+                val dotIdx = base.lastIndexOf('.')
+                val tail = if (dotIdx >= 0) base.substring(dotIdx + 1) else ""
+                if (dotIdx < 0 || tail.length > 10 || !tail.all { it.isLetterOrDigit() }) base += cleanExt
+            }
+            if (base.length > 180) {
+                val keepExt = if (cleanExt.isNotEmpty() && base.lowercase().endsWith(cleanExt)) cleanExt else ""
+                val stemLen = (180 - keepExt.length).coerceAtLeast(1)
+                base = base.substring(0, stemLen).trimEnd('.', ' ') + keepExt
+            }
+            return base
+        }
+
         fun selectUidsToImport(allUids: List<Long>, importedUids: Set<Long>, deletedUids: Set<Long> = emptySet()): List<Long> {
             val missing = allUids.filter { it !in importedUids && it !in deletedUids }.sorted()
             if (missing.isEmpty()) return emptyList()
