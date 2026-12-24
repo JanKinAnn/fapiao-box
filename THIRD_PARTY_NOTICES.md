@@ -39,7 +39,7 @@
 - **Google ML Kit**：中文文字识别由 Google ML Kit SDK 提供。使用该 SDK 需遵守 Google APIs Terms of Service 与 ML Kit Terms of Service；SDK 可能在设备上使用 Google Play 服务组件。
 - **GitHub Releases / GitHub API**：应用内“检查更新”会访问 GitHub API 与 GitHub Releases 获取版本信息与 APK。
 - **第三方 GitHub 加速线路**：应用在下载更新前会探测并跳转至第三方加速服务（如 `ghfast.top`、`gh-proxy.org` 相关线路）或 GitHub 直连；这些服务与项目作者无关，其可用性与隐私政策由各自运营方负责。
-- **收票邮箱与发票下载链接**：收票邮件经 Cloudflare Email Routing 进入作者运营的服务端并临时暂存（默认 7 天，到期自动清理），App 通过 HTTPS 拉取；正文中的发票下载链接仅在由你主动点击时访问。
+- **收票邮箱与发票下载链接**：收票邮件经 Cloudflare Email Routing 进入作者运营的服务端并暂存（不自动过期，由管理员手动清理），App 通过 HTTPS 拉取；正文中的发票下载链接仅在由你主动点击时访问。
 - **账号与订阅服务**：客户端内登录、注册、激活码/订阅展示与邮箱设置等页面属于开源客户端代码；对应的认证、订阅权益判定与邮件收信服务由项目作者独立运营，服务端与 Worker 代码不包含在本仓库中，其使用受服务端实际规则约束。
 
 ## 免责声明

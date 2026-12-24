@@ -269,7 +269,7 @@ class ApiClient(private val tokenStore: TokenStore) {
 
     // ---------- 邮件（云端暂存，App 经 HTTPS 拉取） ----------
 
-    /** 最近 500 封暂存邮件 id（升序）。 */
+    /** 最近 5000 封暂存邮件 id（升序）。 */
     fun listMailIds(): List<Long> {
         val o = request("GET", "/me/mail/ids") ?: throw AuthException("UNKNOWN", "请求失败")
         val arr = o.optJSONArray("ids") ?: return emptyList()

@@ -240,7 +240,7 @@ fun MailInboxScreen(
         AlertDialog(
             onDismissRequest = { resetConfirm = false },
             title = { Text("清空收件箱") },
-            text = { Text("将删除应用内已收取的全部邮件记录与附件文件，之后重新同步会重新拉取服务器近 7 天内暂存的邮件（已过期清理的不会恢复）。确定清空吗？") },
+            text = { Text("将删除应用内已收取的全部邮件记录与附件文件，之后重新同步会重新拉取服务器暂存的邮件。确定清空吗？") },
             confirmButton = {
                 TextButton(onClick = {
                     resetConfirm = false

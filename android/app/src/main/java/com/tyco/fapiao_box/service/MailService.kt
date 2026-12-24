@@ -23,7 +23,7 @@ data class MailSyncResult(val newMails: Int, val error: String? = null, val retr
 }
 
 /**
- * 邮箱收件服务：邮件经 Cloudflare Email Routing 进入云端（Worker → R2/D1 → 国内后端暂存 7 天），
+ * 邮箱收件服务：邮件经 Cloudflare Email Routing 进入云端（Worker → R2/D1 → 国内后端暂存，由管理员手动清理），
  * App 只经国内 HTTPS API 拉取 .eml 原文并解析，处理成功后 ack；不再直连 IMAP。
  * 本地 uid 统一取 -serverId（负数），避免与历史 IMAP 版本的正数 uid 冲突。
  */
@@ -37,7 +37,7 @@ class MailService(
         auth.refreshUser()
         if (auth.user.value == null) return@withContext MailSyncResult(0, "请先登录账号", false)
         try {
-            val ids = auth.api.listMailIds()                       // 服务端升序（最近 500 封）
+            val ids = auth.api.listMailIds()                       // 服务端升序（最近 5000 封）
             val known = db.existingMailUids()                      // mails ∪ mail_scanned
             val deleted = db.deletedMailUids()                     // mail_deleted
             val knownServerIds = known.filter { it < 0 }.map { -it }.toSet()
@@ -69,7 +69,7 @@ class MailService(
                     if (msg != null) {
                         if (importMessage(msg, -id)) newMails++ else db.markMailScanned(-id)
                     }
-                    // 默认只记录 acked_at（best-effort）；即使失败邮件也有 7 天到期兜底清理
+                    // 默认只记录 acked_at（best-effort）；即使邮件处理失败也由管理员统一清理，不会自动删除
                     runCatching { auth.api.ackMail(id) }
                 } catch (e: Exception) {
                     // DB/磁盘写入异常：不标 mail_scanned、不 ack，下一轮重新拉取重试（不静默丢信）

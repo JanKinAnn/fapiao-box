@@ -120,7 +120,7 @@ fun AboutScreen(onBack: () -> Unit, onOnboarding: () -> Unit = {}) {
                     Text("隐私说明", fontWeight = FontWeight.W700, fontSize = 15.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "报销项目、费用记录、发票原件与已拉取的邮件附件保存在本机；登录凭证通过系统密钥库加密保存。收票邮件会在服务器临时暂存（默认 7 天，到期自动清理），服务器另保存账号状态与权益信息。",
+                        "报销项目、费用记录、发票原件与已拉取的邮件附件保存在本机；登录凭证通过系统密钥库加密保存。收票邮件会在服务器暂存（不自动过期，由管理员手动清理），服务器另保存账号状态与权益信息。",
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
