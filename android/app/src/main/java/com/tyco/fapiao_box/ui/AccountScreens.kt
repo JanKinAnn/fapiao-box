@@ -259,7 +259,7 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { prefixDialog = true }, enabled = !busy) { Text("自定义前缀") }
-                        if (ma.canResetPrefix) {
+                        if (u?.isPaid == true && ma.canResetPrefix) {
                             OutlinedButton(onClick = {
                                 busy = true
                                 scope.launch {
@@ -273,7 +273,7 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
                             }, enabled = !busy) { Text("恢复默认") }
                         }
                     }
-                    Text("今日还剩 ${ma.changeQuota.remaining}/${ma.changeQuota.limit} 次修改机会" +
+                    Text("本月还剩 ${ma.changeQuota.remaining}/${ma.changeQuota.limit} 次修改机会" +
                         (ma.changeQuota.resetDate?.let { "（$it 重置）" } ?: ""),
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                 }

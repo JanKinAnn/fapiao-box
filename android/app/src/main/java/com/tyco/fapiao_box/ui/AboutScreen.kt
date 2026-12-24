@@ -96,7 +96,7 @@ fun AboutScreen(onBack: () -> Unit, onOnboarding: () -> Unit = {}) {
                         "识别电子发票（PDF 文本 + 中文 OCR 交叉验证）",
                         "记录支付凭证单号与金额，支持多笔合并",
                         "合并导出 A4 PDF，可盖印支付单号并生成空白贴票页",
-                        "通过专属收票邮箱自动收取发票附件（IMAP）",
+                        "通过专属收票邮箱自动收取发票附件（云端 HTTPS 同步）",
                         "账号登录、权益激活与修改密码"
                     )
                     for (item in items) {
@@ -120,7 +120,7 @@ fun AboutScreen(onBack: () -> Unit, onOnboarding: () -> Unit = {}) {
                     Text("隐私说明", fontWeight = FontWeight.W700, fontSize = 15.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "报销项目、费用记录、发票原件与邮件附件仅保存在本机；登录凭证通过系统密钥库加密保存。服务器仅保存账号状态与权益信息。",
+                        "报销项目、费用记录、发票原件与已拉取的邮件附件保存在本机；登录凭证通过系统密钥库加密保存。收票邮件会在服务器临时暂存（默认 7 天，到期自动清理），服务器另保存账号状态与权益信息。",
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

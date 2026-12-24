@@ -380,9 +380,13 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
         return paths
     }
 
-    fun restoreMail(mail: MailRow) {
-        // 撤销删除：重新插入 mails 记录（uid 唯一；不存在才插入）
-        insertMail(mail.uid, mail.subject ?: "", mail.sender ?: "", parseIsoDate(mail.receivedAt) ?: Date(), mail.links?.split("\n"))
+    fun restoreMail(mail: MailRow, attachments: List<MailAttachment> = emptyList()) {
+        // 撤销删除：重新插入 mails 记录（uid 唯一；不存在才插入），并恢复附件关联与已导入标记
+        val newId = insertMail(mail.uid, mail.subject ?: "", mail.sender ?: "", parseIsoDate(mail.receivedAt) ?: Date(), mail.links?.split("\n"))
+        if (newId != null) {
+            for (a in attachments) insertMailAttachment(newId, a.path, a.kind)
+            if (mail.imported) markMailImported(newId)
+        }
         writableDatabase.delete("mail_deleted", "uid = ?", arrayOf(mail.uid.toString()))
     }
 

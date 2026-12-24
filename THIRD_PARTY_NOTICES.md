@@ -14,7 +14,7 @@
 | AndroidX WorkManager（work-runtime） | 2.10.0 | Apache-2.0 | 邮箱后台周期同步 |
 | Google ML Kit 中文文字识别（text-recognition-chinese） | 16.0.1 | Google APIs Terms of Service / ML Kit Terms（AAR 自带部分 Android 开源组件为 Apache-2.0） | 中文 OCR 发票识别 |
 | PDFBox-Android（com.tom-roush:pdfbox-android） | 2.0.27.0 | Apache-2.0 | PDF 文本提取、渲染、合并与盖印 |
-| JavaMail for Android（com.sun.mail:android-mail） | 1.6.7 | EDL 1.0 / EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0（以 POM 与源文件为准） | IMAP 收件 |
+| JavaMail for Android（com.sun.mail:android-mail） | 1.6.7 | EDL 1.0 / EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0（以 POM 与源文件为准） | 邮件 MIME 解析 |
 | JavaMail Activation（com.sun.mail:android-activation） | 1.6.7 | EDL 1.0 / EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0 | 邮件 MIME 处理（JavaMail 依赖） |
 
 ## 传递依赖说明
@@ -39,8 +39,8 @@
 - **Google ML Kit**：中文文字识别由 Google ML Kit SDK 提供。使用该 SDK 需遵守 Google APIs Terms of Service 与 ML Kit Terms of Service；SDK 可能在设备上使用 Google Play 服务组件。
 - **GitHub Releases / GitHub API**：应用内“检查更新”会访问 GitHub API 与 GitHub Releases 获取版本信息与 APK。
 - **第三方 GitHub 加速线路**：应用在下载更新前会探测并跳转至第三方加速服务（如 `ghfast.top`、`gh-proxy.org` 相关线路）或 GitHub 直连；这些服务与项目作者无关，其可用性与隐私政策由各自运营方负责。
-- **IMAP 邮箱与发票下载链接**：仅在你配置或登录后访问你指定的邮件服务与发票下载地址。
-- **账号与订阅服务**：客户端内登录、注册、激活码/订阅展示与邮箱设置等页面属于开源客户端代码；对应的认证、订阅权益判定与邮局服务由项目作者独立运营，服务端与邮局端代码不包含在本仓库中，其使用受服务端实际规则约束。
+- **收票邮箱与发票下载链接**：收票邮件经 Cloudflare Email Routing 进入作者运营的服务端并临时暂存（默认 7 天，到期自动清理），App 通过 HTTPS 拉取；正文中的发票下载链接仅在由你主动点击时访问。
+- **账号与订阅服务**：客户端内登录、注册、激活码/订阅展示与邮箱设置等页面属于开源客户端代码；对应的认证、订阅权益判定与邮件收信服务由项目作者独立运营，服务端与 Worker 代码不包含在本仓库中，其使用受服务端实际规则约束。
 
 ## 免责声明
 

@@ -39,7 +39,6 @@ fun MailInboxScreen(
     onPickProjectForImport: (List<String>) -> Unit
 ) {
     val app = FapiaoApp.from(LocalContext.current)
-    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -226,7 +225,7 @@ fun MailInboxScreen(
                             snackbar.showSnackbar("已删除邮件记录", actionLabel = "撤销", duration = SnackbarDuration.Short)
                         }
                         if (res == SnackbarResult.ActionPerformed) {
-                            withContext(Dispatchers.IO) { app.db.restoreMail(mailCopy) }
+                            withContext(Dispatchers.IO) { app.db.restoreMail(mailCopy, attCopy) }
                             load()
                         } else {
                             withContext(Dispatchers.IO) { deletedPaths.forEach { app.fs.delete(it) } }
