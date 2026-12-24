@@ -29,6 +29,20 @@ data class ActivationResult(val user: UserState, val duration: String?, val expi
 
 enum class RefreshOutcome { success, invalid, transient }
 
+/** 统计 SHA-256 摘要十六进制表示的前导 0 个数（每字节 2 个 nibble）。 */
+internal fun captchaLeadingZeroNibbles(hash: ByteArray): Int {
+    var zeros = 0
+    for (b in hash) {
+        if (b == 0.toByte()) {
+            zeros += 2
+            continue
+        }
+        if (((b.toInt() shr 4) and 0xF) == 0) zeros += 1
+        break
+    }
+    return zeros
+}
+
 /** 9 个用户端点的封装：兼容 Flutter 版路径、错误结构与刷新语义。 */
 class ApiClient(private val tokenStore: TokenStore) {
     private val baseUrl: String = BuildConfig.API_BASE_URL.trim().trimEnd('/')
@@ -147,7 +161,7 @@ class ApiClient(private val tokenStore: TokenStore) {
     // ---------- 9 个端点 ----------
 
     fun fetchCaptcha(): CaptchaChallenge {
-        val o = request("POST", "/auth/captcha", auth = false) ?: throw AuthException("UNKNOWN", "请求失败")
+        val o = request("GET", "/auth/captcha", auth = false) ?: throw AuthException("UNKNOWN", "请求失败")
         return CaptchaChallenge(o.optString("challenge"), o.optInt("difficulty", 5), o.optInt("expiresIn", 300))
     }
 
@@ -258,8 +272,8 @@ class AuthService(private val tokenStore: TokenStore, val api: ApiClient) {
     }
 
     suspend fun updateUser(user: UserState) = withContext(Dispatchers.IO) {
-        _user.value = user
         tokenStore.updateUser(user)
+        _user.value = user
     }
 
     suspend fun refreshUser(): UserState? = withContext(Dispatchers.IO) {
@@ -285,14 +299,8 @@ class AuthService(private val tokenStore: TokenStore, val api: ApiClient) {
         while (System.currentTimeMillis() < deadline) {
             val cand = nonce.toString()
             val hash = md.digest((challenge + cand).toByteArray(Charsets.UTF_8))
-            var zeros = 0
-            var ok = true
-            for (b in hash) {
-                if (b == 0.toByte()) { zeros += 2; continue }
-                val hi = (b.toInt() shr 4) and 0xF
-                if (hi == 0) zeros += 1 else { ok = false; break }
-            }
-            if (ok && zeros >= difficulty) return@withContext cand
+            val zeros = captchaLeadingZeroNibbles(hash)
+            if (zeros >= difficulty) return@withContext cand
             nonce++
         }
         null

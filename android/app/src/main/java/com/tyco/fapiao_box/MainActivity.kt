@@ -9,16 +9,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.mutableStateListOf
 import androidx.core.content.FileProvider
+import com.tyco.fapiao_box.share.ShareBus
 import com.tyco.fapiao_box.ui.AppRoot
 import com.tyco.fapiao_box.ui.FapiaoTheme
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private val maxSharedFileBytes = 64L * 1024 * 1024
-    val sharedFiles = mutableStateListOf<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,55 +75,71 @@ class MainActivity : ComponentActivity() {
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val uris = mutableListOf<Uri>()
         if (action == Intent.ACTION_SEND_MULTIPLE) {
-            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+            @Suppress("DEPRECATION")
+            runCatching { intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()?.let { uris.addAll(it) }
         } else {
             @Suppress("DEPRECATION")
-            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+            runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()?.let { uris.add(it) }
         }
-        // 兼容通过 ClipData / data 传递附件 URI 的分享方
+        // 兼容通过 ClipData / data 传递附件 URI 的分享方（部分相册/文件管理器只填 ClipData）
         intent.clipData?.let { clip ->
             for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { if (it !in uris) uris.add(it) }
         }
         intent.data?.let { if (it !in uris) uris.add(it) }
+        val candidates = uris.distinct().take(50)
+        if (candidates.isEmpty()) return
         val fallbackMime = intent.type
-        for (uri in uris.distinct().take(50)) {
-            val ext = guessExt(uri, fallbackMime) ?: continue
-            val file = File(cacheDir, "share_${System.currentTimeMillis()}_${UUID.randomUUID()}.$ext")
-            try {
-                val copied = contentResolver.openInputStream(uri)?.use { input ->
-                    file.outputStream().use { output ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        var total = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            if (total > maxSharedFileBytes) return@use false
-                            output.write(buffer, 0, count)
+        val app = application as? FapiaoApp ?: return
+        // 流式复制到 cache 放在应用级 IO 作用域，避免大图/PDF 阻塞主线程，
+        // 也避免 Activity 重建导致分享批次丢失。
+        app.scope.launch {
+            val copied = mutableListOf<String>()
+            for (uri in candidates) {
+                val ext = guessExt(uri, fallbackMime) ?: continue
+                val file = File(app.cacheDir, "share_${System.currentTimeMillis()}_${UUID.randomUUID()}.$ext")
+                val ok = try {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            var total = 0L
+                            var withinLimit = true
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                if (total > maxSharedFileBytes) { withinLimit = false; break }
+                                output.write(buffer, 0, count)
+                            }
+                            withinLimit
                         }
-                        true
-                    }
-                } ?: false
-                if (copied) sharedFiles.add(file.absolutePath) else file.delete()
-            } catch (_: Exception) {
-                file.delete()
+                    } ?: false
+                } catch (_: Exception) {
+                    false
+                }
+                if (ok) copied.add(file.absolutePath) else file.delete()
             }
+            if (copied.isNotEmpty()) ShareBus.enqueue(copied)
         }
     }
 
     private fun guessExt(uri: Uri, fallbackMime: String? = null): String? {
-        val mime = (try { contentResolver.getType(uri) } catch (_: Exception) { null }) ?: fallbackMime
-        val fromMime = when (mime) {
+        val resolver = applicationContext.contentResolver
+        val mime = runCatching { resolver.getType(uri) }.getOrNull().takeUnless { it.isNullOrBlank() }
+            ?: fallbackMime?.takeUnless { it.isBlank() }
+        val normalizedMime = mime?.substringBefore(';')?.trim()?.lowercase()
+        val fromMime = when (normalizedMime) {
             "application/pdf" -> "pdf"
-            "image/png" -> "png"
+            "image/png", "image/x-png" -> "png"
             "image/jpeg", "image/jpg" -> "jpg"
             "image/webp" -> "webp"
-            "image/bmp" -> "bmp"
+            "image/bmp", "image/x-ms-bmp" -> "bmp"
             else -> null
         }
         if (fromMime != null) return fromMime
+        // 一些邮件/文件 App 只给 content URI 标记 octet-stream，
+        // 从展示文件名兜底，避免用户分享后应用毫无反应。
         val name = try {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
         } catch (_: Exception) { null }

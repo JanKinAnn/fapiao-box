@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
@@ -75,15 +76,17 @@ fun ListTile(
     leading: (@Composable () -> Unit)? = null,
     title: @Composable () -> Unit,
     subtitle: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+    contentPadding: PaddingValues = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+    leadingWidth: Dp = 30.dp
 ) {
     val modifier = Modifier.fillMaxWidth().then(
         if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
     ).padding(contentPadding)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         if (leading != null) {
-            Box(Modifier.width(30.dp), contentAlignment = Alignment.CenterStart) { leading() }
+            Box(Modifier.width(leadingWidth), contentAlignment = Alignment.CenterStart) { leading() }
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
@@ -96,6 +99,10 @@ fun ListTile(
                 )
             }
         }
+        if (trailing != null) {
+            Spacer(Modifier.width(6.dp))
+            trailing()
+        }
     }
 }
 
@@ -107,6 +114,7 @@ fun SummaryHeaderCard(
     subHeader: String? = null,
     footer: String? = null,
     icon: String = "🧾",
+    showAmount: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
@@ -136,14 +144,16 @@ fun SummaryHeaderCard(
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text("¥", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.W600)
-                    Spacer(Modifier.width(4.dp))
-                    Text(fmtMoney(amount), color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.W800)
+                if (showAmount) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text("¥", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.W600)
+                        Spacer(Modifier.width(4.dp))
+                        Text(fmtMoney(amount), color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.W800)
+                    }
                 }
                 if (!footer.isNullOrEmpty()) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(if (showAmount) 6.dp else 12.dp))
                     Text(footer, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
                 }
             }

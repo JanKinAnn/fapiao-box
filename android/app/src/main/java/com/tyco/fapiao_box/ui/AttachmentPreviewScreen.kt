@@ -9,20 +9,26 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tyco.fapiao_box.FapiaoApp
 import com.tyco.fapiao_box.MainActivity
+import com.tyco.fapiao_box.service.ExportSettings
+import com.tyco.fapiao_box.service.exportProjectPdf
+import com.tyco.fapiao_box.service.loadExportSettings
+import com.tyco.fapiao_box.service.saveExportSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,18 +42,55 @@ fun AttachmentPreviewScreen(
     title: String?,
     subtitle: String?,
     shareText: String?,
+    exportProjectId: Long? = null,
     onBack: () -> Unit
 ) {
+    val app = FapiaoApp.from(activity)
     val scope = rememberCoroutineScope()
+    var currentPath by remember(path) { mutableStateOf(path) }
+    var currentTitle by remember(path) { mutableStateOf(title) }
+    var currentSubtitle by remember(path) { mutableStateOf(subtitle) }
+    var currentShareText by remember(path) { mutableStateOf(shareText) }
     var pages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
 
-    LaunchedEffect(path) {
+    val initialSettings = remember { loadExportSettings(app) }
+    var settings by remember { mutableStateOf(initialSettings) }
+    var appliedSettings by remember { mutableStateOf(initialSettings) }
+    var regenerating by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    fun applySettings(target: ExportSettings) {
+        settings = target
+        saveExportSettings(app, target)
+        val pid = exportProjectId ?: return
+        if (target == appliedSettings) return
+        scope.launch {
+            regenerating = true
+            try {
+                val outcome = withContext(Dispatchers.IO) { exportProjectPdf(app, pid, target) }
+                if (outcome == null) {
+                    snackbar.showSnackbar("设置已保存，但没有可导出的费用内容")
+                } else {
+                    appliedSettings = target
+                    currentPath = outcome.path
+                    currentTitle = outcome.fileName
+                    currentSubtitle = "共 ${outcome.totalAttachments} 个附件 · 合计 ¥${fmtMoney(outcome.totalAmount)}"
+                    currentShareText = "「${outcome.projectTitle}」项目发票汇总（共 ${outcome.totalAttachments} 个附件 · 合计 ¥${fmtMoney(outcome.totalAmount)}）"
+                    snackbar.showSnackbar("设置已保存并生效")
+                }
+            } catch (e: Exception) {
+                snackbar.showSnackbar("设置已保存，重新生成失败：${e.message ?: e}")
+            } finally { regenerating = false }
+        }
+    }
+
+    LaunchedEffect(currentPath) {
         loading = true; error = null
         try {
-            pages = withContext(Dispatchers.IO) { renderAll(path) }
+            pages = withContext(Dispatchers.IO) { renderAll(currentPath) }
         } catch (e: Exception) {
             error = e.message ?: "无法预览该文件"
         } finally { loading = false }
@@ -59,8 +102,9 @@ fun AttachmentPreviewScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(title ?: File(path).name, fontWeight = FontWeight.W700, fontSize = 15.sp, maxLines = 1)
-                        if (!subtitle.isNullOrBlank()) Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        Text(currentTitle ?: File(currentPath).name, fontWeight = FontWeight.W700, fontSize = 15.sp, maxLines = 1)
+                        val sub = currentSubtitle
+                        if (!sub.isNullOrBlank()) Text(sub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } }
@@ -68,17 +112,41 @@ fun AttachmentPreviewScreen(
         },
         bottomBar = {
             Surface(tonalElevation = 3.dp) {
-                Button(
-                    onClick = {
-                        val ok = activity.shareFileWithChooser(path, shareText)
-                        if (!ok) scope.launch { snackbar.showSnackbar("分享失败：文件不存在或无法打开") }
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(16.dp).height(50.dp)
-                ) { Text("分享", fontWeight = FontWeight.W700) }
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            val ok = activity.shareFileWithChooser(currentPath, currentShareText)
+                            if (!ok) scope.launch { snackbar.showSnackbar("分享失败：文件不存在或无法打开") }
+                        },
+                        enabled = !regenerating,
+                        modifier = Modifier.weight(1f).height(50.dp)
+                    ) {
+                        if (regenerating) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在更新 PDF…", fontWeight = FontWeight.W700)
+                        } else {
+                            Text("分享", fontWeight = FontWeight.W700)
+                        }
+                    }
+                    if (exportProjectId != null) {
+                        Spacer(Modifier.width(10.dp))
+                        OutlinedButton(
+                            onClick = { showSettings = true },
+                            enabled = !regenerating,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(50.dp)
+                        ) { Icon(Icons.Default.Settings, contentDescription = "导出设置") }
+                    }
+                }
             }
         }
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize().background(androidx.compose.ui.graphics.Color(0xFFE9ECEF))) {
+        Box(Modifier.padding(pad).fillMaxSize().background(ComposeColor(0xFFE9ECEF))) {
             when {
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 error != null -> EmptyState("⚠️", "预览失败", error)
@@ -89,7 +157,7 @@ fun AttachmentPreviewScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(pages.size) { i ->
-                        Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp, color = androidx.compose.ui.graphics.Color.White) {
+                        Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 2.dp, color = ComposeColor.White) {
                             Image(
                                 bitmap = pages[i].asImageBitmap(),
                                 contentDescription = "第 ${i + 1} 页",
@@ -101,6 +169,46 @@ fun AttachmentPreviewScreen(
                 }
             }
         }
+    }
+
+    if (showSettings && exportProjectId != null) {
+        var draft by remember(settings) { mutableStateOf(settings) }
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("导出设置", fontWeight = FontWeight.W700) },
+            text = {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("盖印支付单号", fontSize = 14.sp, fontWeight = FontWeight.W600)
+                            Text("在发票上打印支付单号和金额", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = draft.stampPaymentNo,
+                            onCheckedChange = { draft = draft.copy(stampPaymentNo = it) }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("空白贴票页", fontSize = 14.sp, fontWeight = FontWeight.W600)
+                            Text("无发票且无支付凭证时打印贴票页", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = draft.blankTicketPages,
+                            onCheckedChange = { draft = draft.copy(blankTicketPages = it) }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSettings = false
+                    applySettings(draft)
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showSettings = false }) { Text("取消") } }
+        )
     }
 }
 

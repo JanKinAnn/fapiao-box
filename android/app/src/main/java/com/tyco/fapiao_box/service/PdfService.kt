@@ -20,6 +20,9 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -33,12 +36,26 @@ data class PdfMergeItem(
     val paymentNos: List<String> = emptyList(),
     val paymentAmounts: List<Double?> = emptyList(),
     val notes: String? = null,
-    val stampMode: StampMode = StampMode.invoiceBottom
+    val stampMode: StampMode = StampMode.invoiceBottom,
+    /** 在项目费用列表中的顺序；空白贴票页与附件页按此顺序交错输出。 */
+    val order: Int = 0
 ) {
     val allPaths: List<String> get() = listOf(path) + extraPaths
     val allNos: List<String>
         get() = if (paymentNos.isNotEmpty()) paymentNos else if (paymentNo.isNullOrEmpty()) emptyList() else listOf(paymentNo)
 }
+
+/** 无发票且无支付凭证的费用：生成 A4 空白贴票页，中间小字提示用户粘贴纸质票据。 */
+data class BlankTicketPage(
+    val title: String,
+    val amount: Double,
+    val date: Date,
+    val category: ExpenseCategory,
+    val categoryLabel: String? = null,
+    val vendor: String? = null,
+    val notes: String? = null,
+    val order: Int = Int.MAX_VALUE
+)
 
 class PdfService(private val context: Context) {
     private val app = context.applicationContext
@@ -153,12 +170,15 @@ class PdfService(private val context: Context) {
 
     /** 合并 PDF + 照片为可直接打印的 A4 汇总（对应 Flutter _addItemAsA4 / mergeToPdf）。 */
     @Synchronized
-    fun mergeToPdf(items: List<PdfMergeItem>, outPath: String) {
-        require(items.isNotEmpty()) { "没有可合并的文件" }
+    fun mergeToPdf(items: List<PdfMergeItem>, outPath: String, blankPages: List<BlankTicketPage> = emptyList()) {
+        require(items.isNotEmpty() || blankPages.isNotEmpty()) { "没有可合并的文件" }
         val doc = PdfDocument()
         try {
             pageCounter = 0
-            for (item in items) addItemAsA4(doc, item)
+            val steps = orderedMergeSteps(items, blankPages)
+            for ((item, blank) in steps) {
+                if (item != null) addItemAsA4(doc, item) else if (blank != null) addBlankTicketPage(doc, blank)
+            }
             val tmp = File(outPath + ".tmp")
             FileOutputStream(tmp).use { doc.writeTo(it) }
             val dest = File(outPath)
@@ -220,6 +240,41 @@ class PdfService(private val context: Context) {
                 bitmap.recycle()
             }
         }
+    }
+
+    private fun addBlankTicketPage(result: PdfDocument, item: BlankTicketPage) {
+        val pageW = 595
+        val pageH = 842
+        val page = result.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, ++pageCounter).create())
+        val canvas = page.canvas
+        val cx = pageW / 2f
+        val cy = pageH / 2f
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF555555.toInt()
+            textSize = 13f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF444444.toInt()
+            textSize = 11f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        }
+        canvas.drawText("空 白 贴 票 页", cx, cy - 76f, titlePaint)
+        var y = cy - 42f
+        fun line(text: String) {
+            canvas.drawText(text, cx, y, bodyPaint)
+            y += 20f
+        }
+        line("在此处粘贴无电子版发票 / 票据")
+        line("金额：¥${String.format(Locale.US, "%.2f", item.amount)}")
+        line("事项：${item.title.take(38)}")
+        line("类别：${item.categoryLabel ?: item.category.label}")
+        line("日期：${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(item.date)}")
+        item.vendor?.takeIf { it.isNotBlank() }?.let { line("商户：${it.take(38)}") }
+        item.notes?.takeIf { it.isNotBlank() }?.let { line("备注：${it.take(44)}") }
+        result.finishPage(page)
     }
 
     private fun isInvoicePage(text: String): Boolean {
@@ -420,6 +475,24 @@ class PdfService(private val context: Context) {
     }
 
     companion object {
+        /** 按项目原始顺序交错附件页与空白贴票页，避免空白页永远堆在最后。 */
+        fun orderedMergeSteps(
+            items: List<PdfMergeItem>,
+            blankPages: List<BlankTicketPage>
+        ): List<Pair<PdfMergeItem?, BlankTicketPage?>> {
+            data class Step(val order: Int, val kind: Int, val item: PdfMergeItem?, val blank: BlankTicketPage?)
+            val all = mutableListOf<Step>()
+            items.forEachIndexed { idx, it -> all.add(Step(it.order, idx * 2, it, null)) }
+            blankPages.forEachIndexed { idx, it -> all.add(Step(it.order, idx * 2 + 1, null, it)) }
+            return all.sortedWith(compareBy<Step>({ it.order }, { it.kind }))
+                .map { it.item to it.blank }
+        }
+
+        fun orderedMergeKeys(items: List<PdfMergeItem>, blankPages: List<BlankTicketPage>): List<String> =
+            orderedMergeSteps(items, blankPages).map { (item, blank) ->
+                item?.path ?: "blank:${blank?.title.orEmpty()}"
+            }
+
         fun paymentNosForExpense(e: Expense): List<String> {
             if (e.paymentNos.isNotEmpty()) return e.paymentNos
             return if (e.paymentNo.isNullOrEmpty()) emptyList() else listOf(e.paymentNo)

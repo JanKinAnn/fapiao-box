@@ -1,5 +1,6 @@
 package com.tyco.fapiao_box.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -8,30 +9,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tyco.fapiao_box.FapiaoApp
 import com.tyco.fapiao_box.MainActivity
 import com.tyco.fapiao_box.data.FileStore
-import com.tyco.fapiao_box.model.Expense
-import com.tyco.fapiao_box.model.Project
-import com.tyco.fapiao_box.service.PdfMergeItem
-import com.tyco.fapiao_box.service.PdfService
+import com.tyco.fapiao_box.model.*
+import com.tyco.fapiao_box.service.exportProjectPdf
+import com.tyco.fapiao_box.service.loadExportSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
-import java.security.MessageDigest
-import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,11 +43,11 @@ fun ProjectDetailScreen(
     onBack: () -> Unit,
     onAddExpense: (Long) -> Unit,
     onEditExpense: (Long, Long) -> Unit,
-    onPreview: (path: String, title: String?, subtitle: String?, shareText: String?) -> Unit
+    onEditAllowance: (Long, Long?) -> Unit,
+    onPreview: (path: String, title: String?, subtitle: String?, shareText: String?, exportProjectId: Long?) -> Unit
 ) {
     val app = FapiaoApp.from(activity)
     val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     var project by remember { mutableStateOf<Project?>(null) }
     var expenses by remember { mutableStateOf<List<Expense>>(emptyList()) }
@@ -60,97 +62,32 @@ fun ProjectDetailScreen(
 
     LaunchedEffect(projectId) { load() }
 
-    fun isMergedWithoutStamp(e: Expense): Boolean =
-        e.filePaths.isNotEmpty() && FileStore.isMergedInvoicePath(e.filePaths.first()) && e.sourceFilePaths.isNotEmpty()
-
-    suspend fun buildSignature(p: Project, list: List<Expense>): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        val sb = StringBuilder("native-v1|")
-        sb.append(p.title).append('|').append(p.purpose ?: "").append('|')
-            .append(p.startDate.time).append('|').append(p.endDate?.time ?: 0).append('|')
-        for (e in list) {
-            sb.append(e.category.name).append('\u0001').append(e.title).append('\u0001').append(e.amount)
-                .append('\u0001').append(e.date.time).append('\u0001').append(e.vendor ?: "")
-                .append('\u0001').append(e.type.name).append('\u0001')
-                .append(e.filePaths.joinToString("|")).append('\u0001')
-                .append(e.sourceFilePaths.joinToString("|")).append('\u0001')
-                .append(e.paymentNo ?: "").append('\u0001').append(e.paymentNos.joinToString("|")).append('\u0001')
-                .append(e.paymentAmounts.joinToString("|") { it?.toString() ?: "" }).append('\u0001')
-                .append(e.dateFrom?.time ?: 0).append('\u0001').append(e.dateTo?.time ?: 0).append('\u0001')
-                .append(e.fromStation ?: "").append('\u0001').append(e.toStation ?: "").append('\u0001')
-                .append(e.notes ?: "").append('\u0001')
-                .append(isMergedWithoutStamp(e)).append('\n')
-            // 文件内容摘要：文件被替换但路径不变时也能让缓存失效
-            for (f in (e.filePaths + e.sourceFilePaths)) {
-                try {
-                    val d = MessageDigest.getInstance("SHA-256").digest(File(f).readBytes())
-                    sb.append(f).append('=').append(d.joinToString("") { "%02x".format(it) }).append('\n')
-                } catch (_: Exception) { sb.append(f).append("=missing\n") }
-            }
+    // 从补助设置/编辑费用返回时立即刷新数据
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) scope.launch { load() }
         }
-        sb.append("generator=2")
-        return "native-v1:" + md.digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun exportPdf() {
-        val p = project ?: return
-        if (exporting) return
+        if (project == null || exporting) return
         scope.launch {
-            val list = expenses
-            val items = mutableListOf<PdfMergeItem>()
-            var total = 0.0
-            for (e in list) {
-                if (e.filePaths.isEmpty()) continue
-                val nos = PdfService.paymentNosForExpense(e)
-                val mode = PdfService.stampModeForExpense(e.category, nos)
-                items.add(PdfMergeItem(
-                    path = e.filePaths.first(),
-                    extraPaths = e.filePaths.drop(1),
-                    paymentNos = if (isMergedWithoutStamp(e)) emptyList() else nos,
-                    paymentAmounts = e.paymentAmounts,
-                    notes = e.notes,
-                    stampMode = mode
-                ))
-                total += e.amount
-            }
-            if (items.isEmpty()) {
-                snackbar.showSnackbar("暂无发票附件可合并，请先添加发票或拍照")
-                return@launch
-            }
-            val totalAttachments = items.sumOf { it.allPaths.size }
-            val signature = withContext(Dispatchers.IO) { buildSignature(p, list) }
-            val cached = withContext(Dispatchers.IO) { app.fs.readExportCache(projectId) }
-            if (cached != null && cached.isValid && cached.signature == signature) {
-                onPreview(cached.path, cached.fileName, "共 ${cached.totalAttachments} 个附件 · 合计 ¥${fmtMoney(cached.totalAmount)}",
-                    "「${p.title}」项目发票汇总（共 ${cached.totalAttachments} 个附件 · 合计 ¥${fmtMoney(cached.totalAmount)}）")
-                return@launch
-            }
             exporting = true
-            var outName = ""; var outPath = ""
             try {
-                val result = withContext(Dispatchers.IO) {
-                    val dir = app.fs.exportDir
-                    val safeTitle = p.title.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
-                    val dateStr = ymdCompact(p.startDate)
-                    var name = "${safeTitle}_发票汇总_$dateStr.pdf"
-                    var path = File(dir, name).absolutePath
-                    var suffix = 2
-                    while (File(path).exists()) {
-                        name = "${safeTitle}_发票汇总_${dateStr}_$suffix.pdf"
-                        path = File(dir, name).absolutePath
-                        suffix++
-                    }
-                    app.pdf.mergeToPdf(items, path)
-                    app.fs.writeExportCache(projectId, FileStore.ExportCacheEntry(signature, path, name, totalAttachments, total))
-                    name to path
+                val outcome = exportProjectPdf(app, projectId, loadExportSettings(activity))
+                if (outcome == null) {
+                    snackbar.showSnackbar("暂无可合并的发票或空白贴票页，请先添加费用或发票")
+                    return@launch
                 }
-                outName = result.first; outPath = result.second
+                val sub = "共 ${outcome.totalAttachments} 个附件 · 合计 ¥${fmtMoney(outcome.totalAmount)}"
+                val share = "「${outcome.projectTitle}」项目发票汇总（共 ${outcome.totalAttachments} 个附件 · 合计 ¥${fmtMoney(outcome.totalAmount)}）"
+                onPreview(outcome.path, outcome.fileName, sub, share, projectId)
             } catch (e: Exception) {
                 snackbar.showSnackbar("导出失败: ${e.message ?: e}")
             } finally { exporting = false }
-            if (outPath.isEmpty()) return@launch
-            onPreview(outPath, outName, "共 $totalAttachments 个附件 · 合计 ¥${fmtMoney(total)}",
-                "「${p.title}」项目发票汇总（共 $totalAttachments 个附件 · 合计 ¥${fmtMoney(total)}）")
         }
     }
 
@@ -181,11 +118,12 @@ fun ProjectDetailScreen(
         }
     ) { pad ->
         val p = project
+        val visibleExpenses = expenses.filter { it.category != ExpenseCategory.allowance }
         LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
             if (p != null) {
                 item {
                     val total = expenses.sumOf { it.amount }
-                    val attCount = expenses.sumOf { it.filePaths.size }
+                    val attCount = visibleExpenses.sumOf { it.filePaths.size }
                     SummaryHeaderCard(
                         header = "项目合计",
                         amount = total,
@@ -193,29 +131,44 @@ fun ProjectDetailScreen(
                             fmtDateRange(p.startDate, p.endDate),
                             p.purpose?.takeIf { it.isNotBlank() }
                         ).joinToString(" · "),
-                        footer = "${expenses.size} 笔费用 · $attCount 个附件 · ${p.type.label}",
+                        footer = "${visibleExpenses.size} 笔费用 · $attCount 个附件 · ${p.type.label}",
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
                     )
                 }
-                if (expenses.isNotEmpty()) {
+                if (p.type == ProjectType.business) {
                     item {
-                        val groups = expenses.groupBy { it.category }
+                        val allowanceExpense = expenses.firstOrNull { it.category == ExpenseCategory.allowance }
+                        val allowanceResult = AllowanceCalculator.compute(expenses, AllowanceCalculator.configFrom(allowanceExpense))
+                        AllowanceSummaryCard(allowanceResult, allowanceExpense != null) {
+                            onEditAllowance(projectId, allowanceExpense?.id)
+                        }
+                    }
+                }
+                if (visibleExpenses.isNotEmpty()) {
+                    item {
+                        val groups = visibleExpenses.groupBy { it.category }
                         FlowRowCompat(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                             for ((cat, list) in groups) {
                                 Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp,
                                     modifier = Modifier.padding(end = 8.dp, bottom = 8.dp)) {
-                                    Text("${cat.emoji} ${cat.label} ¥${fmtMoney(list.sumOf { it.amount })}",
-                                        fontSize = 12.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        CategoryIcon(cat, Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("${ExpenseCategory.displayLabel(cat, p.type)} ¥${fmtMoney(list.sumOf { it.amount })}", fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            if (expenses.isEmpty()) {
+            if (visibleExpenses.isEmpty()) {
                 item { EmptyState("🧾", "还没有费用记录", "点击右下角按钮添加第一笔费用") }
             } else {
-                items(expenses, key = { it.id ?: 0L }) { e ->
+                items(visibleExpenses, key = { it.id ?: 0L }) { e ->
                     ExpenseCard(e) { selected = e }
                 }
             }
@@ -223,32 +176,94 @@ fun ProjectDetailScreen(
     }
 
     selected?.let { e ->
-        ModalBottomSheet(onDismissRequest = { selected = null }) {
-            Column(Modifier.padding(bottom = 24.dp)) {
-                Text(e.title, fontWeight = FontWeight.W700, fontSize = 16.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("¥${fmtMoney(e.amount)} · ${fmtDate(e.date)} · ${e.category.emoji} ${e.category.label}",
-                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp))
-                Spacer(Modifier.height(8.dp))
+        val range = itineraryRange(e)
+        val dateText = if (range != null) fmtDateRange(range.first, range.second) else fmtDate(displayDate(e))
+        val type = project?.type ?: ProjectType.business
+        ModalBottomSheet(
+            onDismissRequest = { selected = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+        ) {
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CategoryIconBadge(e.category, 38.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(e.title, fontWeight = FontWeight.W700, fontSize = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(3.dp))
+                        Text("¥${fmtMoney(e.amount)} · $dateText · ${ExpenseCategory.displayLabel(e.category, type)}",
+                            fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("附件", fontSize = 12.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
                 if (e.filePaths.isNotEmpty()) {
-                    Text("附件", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-                    for ((idx, path) in e.filePaths.withIndex()) {
-                        ListTile(
-                            leading = { Text(if (FileStore.isImagePath(path)) "🖼" else "📄") },
-                            title = { Text("附件 ${idx + 1} · ${if (idx == 0) "发票" else "明细/附加票据"}（${path.substringAfterLast('.', "").uppercase()}）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            subtitle = { Text(if (idx == 0) "点击预览" else "明细/附加票据，点击预览") },
-                            onClick = { selected = null; onPreview(path, e.title, "¥${fmtMoney(e.amount)}", null) }
-                        )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            for ((idx, path) in e.filePaths.withIndex()) {
+                                if (idx > 0) HorizontalDivider(
+                                    Modifier.padding(start = 56.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                )
+                                ListTile(
+                                    leading = {
+                                        PillTag(
+                                            if (FileStore.isImagePath(path)) "图片" else path.substringAfterLast('.', "PDF").uppercase(),
+                                            MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    title = { Text("附件 ${idx + 1} · ${if (idx == 0) "发票" else "明细/附加票据"}", fontWeight = FontWeight.W500, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    subtitle = { Text(if (idx == 0) "点击预览" else "明细/附加票据，点击预览", fontSize = 12.sp) },
+                                    trailing = { Icon(Icons.Default.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                                    onClick = { selected = null; onPreview(path, e.title, "¥${fmtMoney(e.amount)}", null, null) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                    leadingWidth = 54.dp
+                                )
+                            }
+                        }
                     }
                 } else {
-                    ListTile(leading = { Text("🚫") }, title = { Text("无附件") }, onClick = {})
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("未添加发票附件", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp))
+                    }
                 }
-                HorizontalDivider()
-                ListTile(leading = { Text("✏️") }, title = { Text("编辑") }, onClick = { selected = null; e.id?.let { onEditExpense(projectId, it) } })
-                ListTile(leading = { Text("🗑") }, title = { Text("删除", color = MaterialTheme.colorScheme.error) },
-                    onClick = { selected = null; deleteConfirm = e })
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            selected = null
+                            e.id?.let { onEditExpense(projectId, it) }
+                        },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("编辑", fontWeight = FontWeight.W600)
+                    }
+                    OutlinedButton(
+                        onClick = { selected = null; deleteConfirm = e },
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Default.Delete, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("删除", fontWeight = FontWeight.W600)
+                    }
+                }
             }
         }
     }
@@ -289,7 +304,8 @@ private fun ExpenseCard(e: Expense, onClick: () -> Unit) {
     val hasInvoice = e.filePaths.isNotEmpty()
     val hasPayment = !e.paymentNo.isNullOrEmpty() || e.paymentNos.isNotEmpty()
     val isPaper = e.type.name == "paperInvoice"
-    val catColor = Color(e.category.color)
+    val range = itineraryRange(e)
+    val dateText = if (range != null) fmtDateRange(range.first, range.second) else fmtDate(displayDate(e))
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -298,14 +314,7 @@ private fun ExpenseCard(e: Expense, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clickable(onClick = onClick)
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(42.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(shape = RoundedCornerShape(13.dp), color = catColor.copy(alpha = 0.13f), modifier = Modifier.fillMaxSize()) {
-                    Box(contentAlignment = Alignment.Center) { Text(e.category.emoji, fontSize = 19.sp) }
-                }
-            }
+            CategoryIconBadge(e.category, 42.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(e.title, fontWeight = FontWeight.W600, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -313,26 +322,20 @@ private fun ExpenseCard(e: Expense, onClick: () -> Unit) {
                     Text(e.vendor, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
-                    Text(fmtDate(e.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (e.dateFrom != null || e.dateTo != null) {
-                        val range = "${e.dateFrom?.let { fmtShortDate(it) } ?: ""}~${e.dateTo?.let { fmtShortDate(it) } ?: ""}"
-                        Text(" · $range", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    Text(dateText, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (!e.fromStation.isNullOrBlank() || !e.toStation.isNullOrBlank()) {
                         Text(" · ${e.fromStation ?: "?"}→${e.toStation ?: "?"}", fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    when {
-                        isPaper && !hasInvoice -> PillTag("无发票", Color(0xFFE67700))
-                        !hasInvoice -> PillTag("无发票", Color(0xFFE67700))
-                    }
+                    if (!hasInvoice) PillTag("无发票", Color(0xFFE67700))
                     if (!hasPayment) PillTag("无支付凭证", Color(0xFF868E96))
                     if (e.paymentNos.size > 1 || (e.paymentNos.isNotEmpty() && e.paymentNo.isNullOrEmpty())) {
                         PillTag("支付单 ${e.paymentNos.size} 笔", Color(0xFF1971C2))
                     }
                     if (isPaper) PillTag("纸质票据", Color(0xFF0C8599))
+                    if (e.invoiceDate != null) PillTag("开票 ${fmtShortDate(e.invoiceDate)}", Color(0xFF495057))
                 }
                 if (!e.notes.isNullOrBlank()) {
                     Text(e.notes, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,

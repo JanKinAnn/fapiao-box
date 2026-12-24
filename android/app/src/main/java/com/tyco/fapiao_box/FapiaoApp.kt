@@ -43,6 +43,13 @@ class FapiaoApp : Application() {
         super.onCreate()
         instance = this
         PDFBoxResourceLoader.init(applicationContext)
+        // 覆盖安装的老用户不弹新装引导：初始化数据库前先记录是否已有数据文件
+        val onboardingPrefs = getSharedPreferences(ONBOARDING_PREFS, MODE_PRIVATE)
+        if (!onboardingPrefs.getBoolean(KEY_HAS_EXISTING_DATA, false) &&
+            getDatabasePath("trip_expense.db").exists()
+        ) {
+            onboardingPrefs.edit().putBoolean(KEY_HAS_EXISTING_DATA, true).apply()
+        }
         db = Db(this)
         fs = FileStore(this)
         secure = SecureStore(this)
@@ -73,6 +80,9 @@ class FapiaoApp : Application() {
     }
 
     companion object {
+        const val ONBOARDING_PREFS = "fapiao_onboarding"
+        const val KEY_ONBOARDING_SEEN = "onboarding_v1_seen"
+        const val KEY_HAS_EXISTING_DATA = "has_existing_data"
         lateinit var instance: FapiaoApp
             private set
         fun from(context: Context): FapiaoApp = context.applicationContext as FapiaoApp

@@ -5,16 +5,43 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-enum class ExpenseCategory(val label: String, val emoji: String, val color: Long) {
-    transport("交通", "🚗", 0xFF1971C2),
-    taxi("打车", "🚕", 0xFF7048E8),
-    courier("快递物流", "📦", 0xFF0B7285),
-    hotel("住宿", "🏨", 0xFF0C8599),
-    food("餐饮", "🍽", 0xFFE8590C),
-    other("其他", "🧾", 0xFF868E96);
+enum class ExpenseCategory(val label: String, val color: Long) {
+    ticket("车票", 0xFF1971C2),
+    flight("机票", 0xFF1C7ED6),
+    taxi("打车", 0xFF7048E8),
+    courier("快递物流", 0xFF0B7285),
+    hotel("住宿", 0xFF0C8599),
+    allowance("差旅补助", 0xFF2B8A3E),
+    food("餐饮", 0xFFE8590C),
+    purchase("采购", 0xFFD6336C),
+    other("其他", 0xFF868E96);
 
     companion object {
-        fun fromName(name: String?): ExpenseCategory = entries.firstOrNull { it.name == name } ?: other
+        fun fromName(name: String?): ExpenseCategory = when (name) {
+            "transport" -> ticket // 兼容旧版本数据库里的「交通」分类
+            else -> entries.firstOrNull { it.name == name } ?: other
+        }
+
+        /** 可按项目类型选择的费用类别（永远不含差旅补助）。 */
+        fun categoriesFor(type: ProjectType): List<ExpenseCategory> = when (type) {
+            ProjectType.business -> listOf(ticket, flight, taxi, courier, hotel, food, other)
+            ProjectType.daily -> listOf(taxi, courier, purchase, other)
+        }
+
+        /** 按项目类型显示类别名；日常历史遗留类别保留原名称，便于识别旧数据。 */
+        fun displayLabel(category: ExpenseCategory, type: ProjectType): String = when {
+            type == ProjectType.daily && category == taxi -> "市内交通（打车）"
+            type == ProjectType.daily && category == courier -> "快递"
+            type == ProjectType.daily && category == purchase -> "采购"
+            type == ProjectType.daily && category == other -> "其他"
+            else -> category.label
+        }
+
+        /** 编辑旧记录时，日常项目里不在日常类别集合的分类归一到「其他」。 */
+        fun normalizeForProject(category: ExpenseCategory, type: ProjectType): ExpenseCategory {
+            if (type == ProjectType.business) return category
+            return if (category in categoriesFor(type)) category else other
+        }
     }
 }
 
@@ -28,9 +55,9 @@ enum class ExpenseType(val label: String) {
     }
 }
 
-enum class ProjectType(val label: String, val emoji: String) {
-    business("出差", "✈️"),
-    daily("日常", "🧾");
+enum class ProjectType(val label: String) {
+    business("出差"),
+    daily("日常");
 
     companion object {
         fun fromName(name: String?): ProjectType = entries.firstOrNull { it.name == name } ?: business
@@ -87,6 +114,7 @@ data class Expense(
     val title: String,
     val amount: Double,
     val date: Date,
+    val invoiceDate: Date? = null,
     val vendor: String? = null,
     val type: ExpenseType,
     val filePaths: List<String> = emptyList(),
@@ -100,6 +128,26 @@ data class Expense(
     val toStation: String? = null,
     val notes: String? = null
 )
+
+/** 这些类别允许使用实际行程/入住区间参与排序与展示。 */
+fun supportsItineraryDate(category: ExpenseCategory): Boolean =
+    category == ExpenseCategory.hotel || category == ExpenseCategory.ticket ||
+        category == ExpenseCategory.flight || category == ExpenseCategory.taxi
+
+/** 排序使用的主日期：实际开始日期优先，其次开票日期，最后兼容旧记录 date。 */
+fun sortDate(e: Expense): Date = (if (supportsItineraryDate(e.category)) e.dateFrom else null) ?: e.invoiceDate ?: e.date
+
+/** 列表/空白贴票页展示的主日期，与排序口径一致。 */
+fun displayDate(e: Expense): Date = sortDate(e)
+
+/** 有实际区间时返回 (起, 止)，否则返回 null。 */
+fun itineraryRange(e: Expense): Pair<Date, Date>? {
+    if (!supportsItineraryDate(e.category)) return null
+    if (e.dateFrom == null && e.dateTo == null) return null
+    val from = e.dateFrom ?: e.dateTo!!
+    val to = e.dateTo ?: from
+    return if (to.before(from)) from to from else from to to
+}
 
 // ---------- 账号状态 ----------
 
@@ -303,10 +351,13 @@ data class ParsedInvoice(
     val title: String? = null,
     val amount: Double? = null,
     val date: Date? = null,
+    val invoiceDate: Date? = null,
     val vendor: String? = null,
     val category: ExpenseCategory? = null,
     val dateFrom: Date? = null,
     val dateTo: Date? = null,
+    /** 住宿日期由「共 N 天 + 开票日期」推测，UI 应提示核对。 */
+    val dateGuessed: Boolean = false,
     val fromStation: String? = null,
     val toStation: String? = null,
     val notes: String? = null,

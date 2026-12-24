@@ -8,8 +8,8 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.tyco.fapiao_box.model.*
 import java.util.Date
 
-/** SQLite 数据访问：数据库名、版本与表结构必须与 Flutter 版（sqflite v11）完全一致。 */
-class Db(context: Context) : SQLiteOpenHelper(context, "trip_expense.db", null, 11) {
+/** SQLite 数据访问（原生版 v12：v11 基础上增加开票日期 invoice_date 并清理日常项目的补助）。 */
+class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpenHelper(context, databaseName, null, 12) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.execSQL("PRAGMA foreign_keys = ON")
@@ -17,7 +17,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "trip_expense.db", null, 
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, purpose TEXT, start_date TEXT NOT NULL, end_date TEXT, type TEXT NOT NULL DEFAULT 'business', reimbursed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)")
-        db.execSQL("CREATE TABLE expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, category TEXT NOT NULL, title TEXT NOT NULL, amount REAL NOT NULL, date TEXT NOT NULL, vendor TEXT, type TEXT NOT NULL, file_paths TEXT NOT NULL DEFAULT '', payment_no TEXT, payment_nos TEXT NOT NULL DEFAULT '', payment_amounts TEXT NOT NULL DEFAULT '', source_file_paths TEXT NOT NULL DEFAULT '', date_from TEXT, date_to TEXT, from_station TEXT, to_station TEXT, notes TEXT)")
+        db.execSQL("CREATE TABLE expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, category TEXT NOT NULL, title TEXT NOT NULL, amount REAL NOT NULL, date TEXT NOT NULL, invoice_date TEXT, vendor TEXT, type TEXT NOT NULL, file_paths TEXT NOT NULL DEFAULT '', payment_no TEXT, payment_nos TEXT NOT NULL DEFAULT '', payment_amounts TEXT NOT NULL DEFAULT '', source_file_paths TEXT NOT NULL DEFAULT '', date_from TEXT, date_to TEXT, from_station TEXT, to_station TEXT, notes TEXT)")
         db.execSQL("CREATE TABLE mails (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, subject TEXT, sender TEXT, received_at TEXT, imported INTEGER NOT NULL DEFAULT 0, links TEXT, UNIQUE(uid))")
         db.execSQL("CREATE TABLE mail_attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id INTEGER NOT NULL REFERENCES mails(id) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'unknown')")
         db.execSQL("CREATE TABLE mail_deleted (uid INTEGER PRIMARY KEY)")
@@ -62,6 +62,14 @@ class Db(context: Context) : SQLiteOpenHelper(context, "trip_expense.db", null, 
         if (oldVersion < 9) migrateV9(db)
         if (oldVersion < 10) db.execSQL("ALTER TABLE expenses ADD COLUMN source_file_paths TEXT NOT NULL DEFAULT ''")
         if (oldVersion < 11) db.execSQL("ALTER TABLE expenses ADD COLUMN payment_amounts TEXT NOT NULL DEFAULT ''")
+        if (oldVersion < 12) {
+            if ("invoice_date" !in columns(db, "expenses")) {
+                // 旧记录的 date 对已解析票据是乘车/离店日而非真实开票日期，不能回填，统一留空。
+                db.execSQL("ALTER TABLE expenses ADD COLUMN invoice_date TEXT")
+            }
+            // 早期版本可能给日常项目生成过差旅补助，升级时清理。
+            db.execSQL("DELETE FROM expenses WHERE category='allowance' AND project_id IN (SELECT id FROM projects WHERE type='daily')")
+        }
     }
 
     private fun tableExists(db: SQLiteDatabase, name: String): Boolean {
@@ -113,7 +121,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "trip_expense.db", null, 
 
     fun listProjects(): List<ProjectSummary> {
         val out = mutableListOf<ProjectSummary>()
-        writableDatabase.rawQuery("SELECT t.*, COALESCE(SUM(e.amount), 0) AS total, COUNT(e.id) AS cnt FROM projects t LEFT JOIN expenses e ON e.project_id = t.id GROUP BY t.id ORDER BY t.start_date DESC, t.id DESC", null).use { c ->
+        writableDatabase.rawQuery("SELECT t.*, COALESCE(SUM(e.amount), 0) AS total, COUNT(CASE WHEN e.category != 'allowance' THEN e.id END) AS cnt FROM projects t LEFT JOIN expenses e ON e.project_id = t.id GROUP BY t.id ORDER BY t.start_date DESC, t.id DESC", null).use { c ->
             while (c.moveToNext()) out.add(ProjectSummary(projectFromCursor(c), c.getDouble(c.getColumnIndexOrThrow("total")), c.getInt(c.getColumnIndexOrThrow("cnt"))))
         }
         return out
@@ -131,19 +139,56 @@ class Db(context: Context) : SQLiteOpenHelper(context, "trip_expense.db", null, 
 
     // ---------- Expense ----------
 
-    fun insertExpense(e: Expense): Long = writableDatabase.insert("expenses", null, expenseValues(e))
+    fun insertExpense(e: Expense): Long {
+        val id = writableDatabase.insert("expenses", null, expenseValues(e))
+        if (id > 0) refreshAllowance(e.projectId)
+        return id
+    }
 
     fun updateExpense(e: Expense) {
+        val oldProjectId = getExpense(e.id ?: -1)?.projectId
         writableDatabase.update("expenses", expenseValues(e), "id = ?", arrayOf(e.id.toString()))
+        refreshAllowance(e.projectId)
+        if (oldProjectId != null && oldProjectId != e.projectId) refreshAllowance(oldProjectId)
     }
 
     fun deleteExpense(id: Long) {
+        val projectId = getExpense(id)?.projectId
         writableDatabase.delete("expenses", "id = ?", arrayOf(id.toString()))
+        if (projectId != null) refreshAllowance(projectId)
+    }
+
+    /** 差旅补助只属于出差项目；车票/机票/住宿变化后自动重算金额与出差区间。 */
+    private fun refreshAllowance(projectId: Long) {
+        val project = getProject(projectId) ?: return
+        if (project.type != ProjectType.business) return
+        val list = listExpenses(projectId)
+        val allowance = list.firstOrNull { it.category == ExpenseCategory.allowance } ?: return
+        val result = AllowanceCalculator.compute(list, AllowanceCalculator.configFrom(allowance))
+        val v = ContentValues().apply {
+            put("amount", result.amount)
+            put("date", dayString(result.tripEnd ?: allowance.date))
+            put("date_from", result.tripStart?.let { dayString(it) })
+            put("date_to", result.tripEnd?.let { dayString(it) })
+        }
+        // 直接 update，不经过 updateExpense，避免递归触发 refreshAllowance。
+        writableDatabase.update("expenses", v, "id = ?", arrayOf(allowance.id.toString()))
+    }
+
+    /** 升级旧记录时仅补充开票日期：不覆盖已有值，不改其它列，也不触发补助刷新。 */
+    fun backfillInvoiceDate(id: Long, date: Date): Boolean {
+        val v = ContentValues().apply { put("invoice_date", dayString(date)) }
+        return writableDatabase.update("expenses", v, "id = ? AND invoice_date IS NULL", arrayOf(id.toString())) > 0
     }
 
     fun listExpenses(projectId: Long): List<Expense> {
         val out = mutableListOf<Expense>()
-        readableDatabase.query("expenses", null, "project_id = ?", arrayOf(projectId.toString()), null, null, "date ASC, id ASC").use { c ->
+        readableDatabase.rawQuery(
+            "SELECT * FROM expenses WHERE project_id = ? ORDER BY " +
+                "CASE WHEN category IN ('hotel','ticket','flight','taxi') AND date_from IS NOT NULL THEN date_from " +
+                "ELSE COALESCE(invoice_date, date) END ASC, id ASC",
+            arrayOf(projectId.toString())
+        ).use { c ->
             while (c.moveToNext()) out.add(expenseFromCursor(c))
         }
         return out
@@ -157,7 +202,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "trip_expense.db", null, 
 
     /** 年度未报销合计：按项目起始日期归属年份，已报销项目不计入。 */
     fun yearTotal(year: Int): Double {
-        readableDatabase.rawQuery("SELECT COALESCE(SUM(e.amount), 0) AS total FROM expenses e JOIN projects t ON t.id = e.project_id WHERE t.start_date LIKE ? AND t.reimbursed = 0", arrayOf("$year%")).use { c ->
+        readableDatabase.rawQuery("SELECT COALESCE(SUM(e.amount), 0) AS total FROM expenses e JOIN projects t ON t.id = e.project_id WHERE t.start_date LIKE ? AND t.reimbursed = 0 AND NOT (t.type = 'daily' AND e.category = 'allowance')", arrayOf("$year%")).use { c ->
             return if (c.moveToFirst()) c.getDouble(0) else 0.0
         }
     }
@@ -165,7 +210,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "trip_expense.db", null, 
     private fun expenseValues(e: Expense): ContentValues = ContentValues().apply {
         if (e.id != null) put("id", e.id)
         put("project_id", e.projectId); put("category", e.category.name); put("title", e.title)
-        put("amount", e.amount); put("date", dayString(e.date)); put("vendor", e.vendor)
+        put("amount", e.amount); put("date", dayString(e.date)); put("invoice_date", e.invoiceDate?.let { dayString(it) }); put("vendor", e.vendor)
         put("type", e.type.name); put("file_paths", e.filePaths.joinToString("\n"))
         put("source_file_paths", e.sourceFilePaths.joinToString("\n"))
         put("payment_no", e.paymentNo); put("payment_nos", e.paymentNos.joinToString("\n"))
@@ -203,6 +248,7 @@ class Db(context: Context) : SQLiteOpenHelper(context, "trip_expense.db", null, 
             title = c.getString(c.getColumnIndexOrThrow("title")),
             amount = c.getDouble(c.getColumnIndexOrThrow("amount")),
             date = parseDay(c.getString(c.getColumnIndexOrThrow("date"))) ?: Date(),
+            invoiceDate = parseDay(str(c, "invoice_date")),
             vendor = str(c, "vendor"),
             type = ExpenseType.fromName(str(c, "type")),
             filePaths = (str(c, "file_paths") ?: "").split("\n").filter { it.isNotEmpty() },

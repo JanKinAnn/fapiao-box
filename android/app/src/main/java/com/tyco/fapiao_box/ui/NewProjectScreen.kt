@@ -1,5 +1,6 @@
 package com.tyco.fapiao_box.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -36,6 +37,9 @@ fun NewProjectScreen(onBack: () -> Unit, onCreated: ((Long) -> Unit)? = null) {
     var pickingEnd by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
 
+    // 由导入流程打开时，返回需要通知调用方清理待导入文件；系统返回键也要走同一路径。
+    BackHandler { if (!saving) onBack() }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -64,9 +68,9 @@ fun NewProjectScreen(onBack: () -> Unit, onCreated: ((Long) -> Unit)? = null) {
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilterChip(selected = type == ProjectType.business, onClick = { type = ProjectType.business },
-                    label = { Text("✈️ 出差") })
+                    label = { Text("出差") })
                 FilterChip(selected = type == ProjectType.daily, onClick = { type = ProjectType.daily },
-                    label = { Text("🧾 日常") })
+                    label = { Text("日常") })
             }
             Spacer(Modifier.height(28.dp))
             Button(
@@ -88,21 +92,24 @@ fun NewProjectScreen(onBack: () -> Unit, onCreated: ((Long) -> Unit)? = null) {
     }
 
     if (pickingStart) {
-        val st = rememberDatePickerState(initialSelectedDateMillis = start.time)
-        DatePickerDialog(onDismissRequest = { pickingStart = false },
-            confirmButton = { TextButton(onClick = {
-                st.selectedDateMillis?.let { start = Date(it) }; pickingStart = false
-            }) { Text("确定") } },
-            dismissButton = { TextButton(onClick = { pickingStart = false }) { Text("取消") } }
-        ) { DatePicker(st) }
+        AppDatePickerDialog(
+            initialDate = start,
+            onDismiss = { pickingStart = false },
+            onConfirm = { d ->
+                start = d
+                if (end != null && end!!.before(d)) end = d
+                pickingStart = false
+            }
+        )
     }
     if (pickingEnd) {
-        val st = rememberDatePickerState(initialSelectedDateMillis = end?.time ?: start.time)
-        DatePickerDialog(onDismissRequest = { pickingEnd = false },
-            confirmButton = { TextButton(onClick = {
-                st.selectedDateMillis?.let { end = Date(it) }; pickingEnd = false
-            }) { Text("确定") } },
-            dismissButton = { TextButton(onClick = { pickingEnd = false }) { Text("取消") } }
-        ) { DatePicker(st) }
+        AppDatePickerDialog(
+            initialDate = end ?: start,
+            onDismiss = { pickingEnd = false },
+            onConfirm = { d ->
+                end = if (d.before(start)) start else d
+                pickingEnd = false
+            }
+        )
     }
 }

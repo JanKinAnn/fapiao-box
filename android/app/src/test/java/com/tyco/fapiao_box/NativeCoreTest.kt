@@ -2,9 +2,14 @@ package com.tyco.fapiao_box
 
 import com.tyco.fapiao_box.model.*
 import com.tyco.fapiao_box.service.InvoiceParser
+import com.tyco.fapiao_box.service.BlankTicketPage
+import com.tyco.fapiao_box.service.PdfMergeItem
 import com.tyco.fapiao_box.service.PdfService
 import com.tyco.fapiao_box.service.StampMode
 import com.tyco.fapiao_box.service.UpdateService
+import com.tyco.fapiao_box.service.ExportSettings
+import com.tyco.fapiao_box.service.buildExportSignature
+import com.tyco.fapiao_box.service.exportSourcePaths
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Calendar
@@ -119,6 +124,27 @@ class NativeCoreTest {
     }
 
     @Test
+    fun flightAndTrainInvoicesSplit() {
+        val flight = InvoiceParser.parseEInvoice("""
+航空运输电子客票行程单
+开票日期：2026年06月19日
+*运输服务*机票款
+票价合计 ¥860.00
+""".trimIndent())
+        assertEquals(ExpenseCategory.flight, flight.category)
+        assertEquals(860.00, flight.amount!!, 0.001)
+
+        val train = InvoiceParser.parseEInvoice("""
+电子客票 铁路
+开票日期：2026年06月19日
+*运输服务*火车票
+¥123.00
+""".trimIndent())
+        assertEquals(ExpenseCategory.ticket, train.category)
+        assertEquals(123.00, train.amount!!, 0.001)
+    }
+
+    @Test
     fun cornerStampRowsWrap() {
         val widths = listOf(260.0, 260.0, 260.0)
         val rows = PdfService.cornerStampRows(widths, 547.0)
@@ -134,7 +160,7 @@ class NativeCoreTest {
         assertEquals(StampMode.invoiceBottom, PdfService.stampModeForExpense(ExpenseCategory.hotel, emptyList()))
         assertEquals(StampMode.detailOnly, PdfService.stampModeForExpense(ExpenseCategory.taxi, listOf("1", "2")))
         assertEquals(StampMode.detailOnly, PdfService.stampModeForExpense(ExpenseCategory.courier, listOf("1", "2")))
-        assertEquals(StampMode.invoiceCorner, PdfService.stampModeForExpense(ExpenseCategory.transport, listOf("1", "2")))
+        assertEquals(StampMode.invoiceCorner, PdfService.stampModeForExpense(ExpenseCategory.ticket, listOf("1", "2")))
         assertEquals(StampMode.invoiceBottom, PdfService.stampModeForExpense(ExpenseCategory.taxi, listOf("1")))
     }
 
@@ -156,8 +182,378 @@ class NativeCoreTest {
     }
 
     @Test
+    fun exportSourceRebuildsMergedFilesWhenStampOff() {
+        val merged = Expense(id = 1, projectId = 1, category = ExpenseCategory.hotel, title = "t", amount = 10.0,
+            date = Date(), type = ExpenseType.pdfInvoice,
+            filePaths = listOf("/tmp/merged_1.pdf", "/tmp/extra.pdf"),
+            sourceFilePaths = listOf("/tmp/invoice.pdf", "/tmp/detail.pdf"))
+        assertEquals(listOf("/tmp/merged_1.pdf", "/tmp/extra.pdf"), exportSourcePaths(merged, true))
+        assertEquals(listOf("/tmp/invoice.pdf", "/tmp/detail.pdf", "/tmp/extra.pdf"), exportSourcePaths(merged, false))
+        val plain = merged.copy(filePaths = listOf("/tmp/invoice.pdf"), sourceFilePaths = emptyList())
+        assertEquals(listOf("/tmp/invoice.pdf"), exportSourcePaths(plain, false))
+    }
+
+    @Test
+    fun trainAndFlightTravelDatesParsed() {
+        val train = InvoiceParser.parseEInvoice("""
+电子发票（铁路电子客票）
+开票日期：2026年10月16日
+西安北站
+成都东站
+G1234
+2026年10月10日
+20:00开
+到达日期：2026年10月11日
+¥263.00
+""".trimIndent())
+        assertEquals(ExpenseCategory.ticket, train.category)
+        assertEquals("西安北站", train.fromStation)
+        assertEquals("成都东站", train.toStation)
+        assertEquals("G1234", train.trainNo)
+        assertEquals(d(2026, 10, 10), train.dateFrom)
+        assertEquals(d(2026, 10, 11), train.dateTo)
+        assertEquals(d(2026, 10, 16), train.invoiceDate)
+        assertEquals(d(2026, 10, 10), train.date)
+
+        val trainNextDay = InvoiceParser.parseEInvoice("""
+电子发票（铁路电子客票）
+开票日期：2027年01月02日
+西安北站 成都东站 G1234
+2026年12月31日 23:30开
+次日06:10到
+¥263.00
+""".trimIndent())
+        assertEquals("G1234", trainNextDay.trainNo)
+        assertEquals(d(2026, 12, 31), trainNextDay.dateFrom)
+        assertEquals(d(2027, 1, 1), trainNextDay.dateTo)
+
+        // 铁路电子客票 PDF 文本：到达站与车次紧邻（无空格），如「太原南站 西安北站D1043」
+        val refundTrain = InvoiceParser.parseEInvoice("""
+电子发票（铁路电子客票）
+开票日期：2026年06月03日
+太原南站 西安北站D1043
+Taiyuannan Xi'anbei
+2026年05月29日 20:37开 06车无座
+退票费:
+￥35.50
+""".trimIndent())
+        assertEquals("太原南站", refundTrain.fromStation)
+        assertEquals("西安北站", refundTrain.toStation)
+        assertEquals("D1043", refundTrain.trainNo)
+        assertEquals("退票费·太原南站-西安北站", refundTrain.title)
+        assertEquals(d(2026, 5, 29), refundTrain.dateFrom)
+        assertEquals("西安北站", InvoiceParser.parseEInvoice("""
+电子发票（铁路电子客票）
+西安北站 太原南站D1908
+2026年05月28日 15:33开
+￥190.00
+""".trimIndent()).fromStation)
+        val noSpaceTrain = InvoiceParser.parseEInvoice("""
+电子发票（铁路电子客票）
+太原南站西安北站D1043
+2026年05月29日 20:37开
+￥35.50
+""".trimIndent())
+        assertEquals("太原南站", noSpaceTrain.fromStation)
+        assertEquals("西安北站", noSpaceTrain.toStation)
+        assertEquals("D1043", noSpaceTrain.trainNo)
+        val labeledTrain = InvoiceParser.parseEInvoice("""
+电子发票（铁路电子客票）
+出发站：太原南站 到达站：西安北站 车次：D1043
+2026年05月29日 20:37开
+￥35.50
+""".trimIndent())
+        assertEquals("太原南站", labeledTrain.fromStation)
+        assertEquals("西安北站", labeledTrain.toStation)
+        assertEquals("D1043", labeledTrain.trainNo)
+
+        val flight = InvoiceParser.parseEInvoice("""
+航空运输电子客票行程单
+开票日期：2026年10月16日
+出发日期：2026年10月15日
+到达日期：2026年10月15日
+票价合计：¥990.00
+""".trimIndent())
+        assertEquals(ExpenseCategory.flight, flight.category)
+        assertEquals(d(2026, 10, 15), flight.dateFrom)
+        assertEquals(d(2026, 10, 15), flight.dateTo)
+        assertEquals(d(2026, 10, 16), flight.invoiceDate)
+
+        val flightLegs = InvoiceParser.parseEInvoice("""
+航空运输电子客票行程单
+开票日期：2026年10月16日
+2026-10-10 08:00 MU1234
+2026-10-15 18:00 MU5678
+票价合计：¥1200.00
+""".trimIndent())
+        assertEquals(d(2026, 10, 10), flightLegs.dateFrom)
+        assertEquals(d(2026, 10, 15), flightLegs.dateTo)
+    }
+
+    @Test
+    fun hotelRemarkVariantsParsed() {
+        val r1 = InvoiceParser.parseEInvoice("""
+开票日期：2026年08月03日
+*生产生活服务*住宿费
+入住日期：2026年7月29日，离店日期：2026年7月30日
+""".trimIndent())
+        assertEquals(d(2026, 7, 29), r1.dateFrom)
+        assertEquals(d(2026, 7, 30), r1.dateTo)
+
+        val r2 = InvoiceParser.parseEInvoice("""
+开票日期：2026年06月13日
+*生产生活服务*住宿服务
+2026年6月12日入住；2026年6月13离店
+""".trimIndent())
+        assertEquals(d(2026, 6, 12), r2.dateFrom)
+        assertEquals(d(2026, 6, 13), r2.dateTo)
+
+        val r3 = InvoiceParser.parseEInvoice("""
+开票日期：2026年10月13日
+*住宿服务*住宿费
+入住时间：2026-10-11 14:00
+离店时间：2026-10-12 12:00
+""".trimIndent())
+        assertEquals(d(2026, 10, 11), r3.dateFrom)
+        assertEquals(d(2026, 10, 12), r3.dateTo)
+
+        val r4 = InvoiceParser.parseEInvoice("""
+开票日期：2026年10月13日
+*住宿服务*住宿费
+入住日期：10月11日 离店日期：10月12日
+""".trimIndent())
+        assertEquals(d(2026, 10, 11), r4.dateFrom)
+        assertEquals(d(2026, 10, 12), r4.dateTo)
+
+        val r5 = InvoiceParser.parseEInvoice("""
+开票日期：2026年07月31日
+*生产生活服务*住宿费
+订单日期:7-30至7-31,共1天,共1间
+""".trimIndent())
+        assertEquals(d(2026, 7, 30), r5.dateFrom)
+        assertEquals(d(2026, 7, 31), r5.dateTo)
+
+        // PDF 换行把第二个日期抽成 2026-0725，仍需还原为 7 月 25 日
+        val r6 = InvoiceParser.parseEInvoice("""
+开票日期：2026年08月03日
+*住宿服务*住宿
+2026-07-23 至2026-0725 共2天 共1间
+""".trimIndent())
+        assertEquals(d(2026, 7, 23), r6.dateFrom)
+        assertEquals(d(2026, 7, 25), r6.dateTo)
+        assertFalse(r6.dateGuessed)
+
+        // 日期与标签间带时间、标点、换行；日期在前；缺年份跨年
+        val r7 = InvoiceParser.parseEInvoice("""
+开票日期：2026年10月13日
+*住宿服务*住宿费
+2026-10-11 14:00:00，入住；
+2026-10-12 12:00，离店
+""".trimIndent())
+        assertEquals(d(2026, 10, 11), r7.dateFrom)
+        assertEquals(d(2026, 10, 12), r7.dateTo)
+
+        val r8 = InvoiceParser.parseEInvoice("""
+开票日期：2026年01月03日
+*住宿服务*住宿费
+12月31日入住，1月2日离店
+""".trimIndent())
+        assertEquals(d(2025, 12, 31), r8.dateFrom)
+        assertEquals(d(2026, 1, 2), r8.dateTo)
+
+        // 仅「共 N 天 + 开票日期」：可推测但标记 dateGuessed 供 UI 提示
+        val r9 = InvoiceParser.parseEInvoice("""
+开票日期：2026年06月19日
+*生产生活服务*住宿费
+共2天
+""".trimIndent())
+        assertEquals(d(2026, 6, 17), r9.dateFrom)
+        assertEquals(d(2026, 6, 19), r9.dateTo)
+        assertTrue(r9.dateGuessed)
+
+        // 没有开票日期且无法确定区间时留空，不猜测
+        val r10 = InvoiceParser.parseEInvoice("""
+电子发票（普通发票）
+*生产生活服务*住宿费
+共2天
+""".trimIndent())
+        assertNull(r10.dateFrom)
+        assertNull(r10.dateTo)
+        assertEquals(d(2026, 6, 19), InvoiceParser.parseEInvoice("开票日期：2026年06月19日\n*住宿服务*住宿费").invoiceDate)
+    }
+
+    @Test
+    fun paperReceiptReusesStructuredRulesAndKeepsInvoiceDateStrict() {
+        val train = InvoiceParser.parsePaperReceipt("""
+电子发票（铁路电子客票）
+开票日期：2026年10月16日
+西安北站
+成都东站
+G1234
+2026年10月10日 20:00开
+到达日期：2026年10月11日
+¥263.00
+""".trimIndent())
+        assertEquals(ExpenseCategory.ticket, train.category)
+        assertEquals(263.0, train.amount!!, 0.001)
+        assertEquals(d(2026, 10, 10), train.dateFrom)
+        assertEquals(d(2026, 10, 11), train.dateTo)
+        assertEquals(d(2026, 10, 16), train.invoiceDate)
+        assertEquals(d(2026, 10, 10), train.date)
+
+        val hotel = InvoiceParser.parsePaperReceipt("""
+开票日期：2026年06月19日
+住宿费
+入住时间：2026-06-17 14:00
+离店时间：2026-06-19 12:00
+¥580.00
+""".trimIndent())
+        assertEquals(ExpenseCategory.hotel, hotel.category)
+        assertEquals(580.0, hotel.amount!!, 0.001)
+        assertEquals(d(2026, 6, 17), hotel.dateFrom)
+        assertEquals(d(2026, 6, 19), hotel.dateTo)
+        assertEquals(d(2026, 6, 19), hotel.invoiceDate)
+
+        // 无开票日期标签的纸质票据：不把首个任意日期当成开票日期
+        val plain = InvoiceParser.parsePaperReceipt("出租车发票\n2026年10月12日\n¥35.00")
+        assertEquals(ExpenseCategory.taxi, plain.category)
+        assertNull(plain.invoiceDate)
+        assertEquals(d(2026, 10, 12), plain.date)
+    }
+
+    @Test
+    fun mergeAndConsistencyIncludeInvoiceDate() {
+        val a = ParsedInvoice(amount = 10.0, date = d(2026, 10, 10), invoiceDate = d(2026, 10, 16))
+        val b = ParsedInvoice(amount = 10.0, date = d(2026, 10, 10), invoiceDate = d(2026, 10, 17))
+        val c = ParsedInvoice(amount = 10.0, date = d(2026, 10, 10))
+        assertTrue(InvoiceParser.isConsistent(a, c))
+        assertFalse(InvoiceParser.isConsistent(a, b))
+        assertEquals(d(2026, 10, 16), InvoiceParser.merge(a, c).invoiceDate)
+        assertEquals(d(2026, 10, 17), InvoiceParser.merge(c, b).invoiceDate)
+        assertTrue(InvoiceParser.merge(ParsedInvoice(dateGuessed = true), c).dateGuessed)
+    }
+
+    @Test
+    fun allowanceExampleCalculatesSixTripDaysAndFourClaimDays() {
+        val base = listOf(
+            Expense(projectId = 1, category = ExpenseCategory.ticket, title = "西安北-乌鲁木齐", amount = 500.0,
+                date = d(2026, 10, 10), type = ExpenseType.manual, dateFrom = d(2026, 10, 10), dateTo = d(2026, 10, 11)),
+            Expense(projectId = 1, category = ExpenseCategory.hotel, title = "乌鲁木齐住宿", amount = 300.0,
+                date = d(2026, 10, 12), type = ExpenseType.manual, dateFrom = d(2026, 10, 11), dateTo = d(2026, 10, 12)),
+            Expense(projectId = 1, category = ExpenseCategory.flight, title = "乌鲁木齐-西安", amount = 990.0,
+                date = d(2026, 10, 15), type = ExpenseType.manual, dateFrom = d(2026, 10, 15), dateTo = d(2026, 10, 15))
+        )
+        val full = AllowanceCalculator.compute(base, AllowanceConfig(100.0, false))
+        assertEquals(6, full.totalTripDays)
+        assertEquals(6, full.eligibleDays)
+        assertEquals(600.0, full.amount, 0.001)
+
+        val selective = AllowanceCalculator.compute(base, AllowanceConfig(100.0, true))
+        assertEquals(6, selective.totalTripDays)
+        assertEquals(4, selective.eligibleDays)
+        assertEquals(400.0, selective.amount, 0.001)
+        assertEquals(listOf("2026-10-10", "2026-10-11", "2026-10-12", "2026-10-15"),
+            selective.claimDates.map { dayString(it) })
+
+        val custom = AllowanceCalculator.compute(base, AllowanceConfig(120.5, true))
+        assertEquals(482.0, custom.amount, 0.001)
+
+        val withRefund = base + Expense(projectId = 1, category = ExpenseCategory.ticket, title = "退票费·西安北-乌鲁木齐",
+            amount = 35.5, date = d(2026, 10, 14), type = ExpenseType.manual,
+            dateFrom = d(2026, 10, 14), dateTo = d(2026, 10, 14))
+        val refundIgnored = AllowanceCalculator.compute(withRefund, AllowanceConfig(100.0, true))
+        assertEquals(4, refundIgnored.eligibleDays)
+        assertEquals(400.0, refundIgnored.amount, 0.001)
+
+        val notes = AllowanceCalculator.encodeNotes(AllowanceConfig(85.0, true))
+        val restored = AllowanceCalculator.configFrom(Expense(projectId = 1, category = ExpenseCategory.allowance,
+            title = "差旅补助", amount = 340.0, date = d(2026, 10, 15), type = ExpenseType.manual, notes = notes))
+        assertEquals(85.0, restored.dailyAmount, 0.001)
+        assertTrue(restored.onlyTravelAndHotel)
+    }
+
+    @Test
+    fun blankTicketPagesKeepProjectOrderInExport() {
+        val item1 = PdfMergeItem(path = "/a.pdf", order = 0)
+        val blank = BlankTicketPage(title = "无票", amount = 10.0, date = d(2026, 10, 1),
+            category = ExpenseCategory.other, order = 1)
+        val item2 = PdfMergeItem(path = "/b.pdf", order = 2)
+        assertEquals(listOf("/a.pdf", "blank:无票", "/b.pdf"),
+            PdfService.orderedMergeKeys(listOf(item1, item2), listOf(blank)))
+    }
+
+    @Test
+    fun categorySetsAndDailyIsolation() {
+        assertEquals(
+            listOf(ExpenseCategory.ticket, ExpenseCategory.flight, ExpenseCategory.taxi,
+                ExpenseCategory.courier, ExpenseCategory.hotel, ExpenseCategory.food, ExpenseCategory.other),
+            ExpenseCategory.categoriesFor(ProjectType.business))
+        assertEquals(
+            listOf(ExpenseCategory.taxi, ExpenseCategory.courier, ExpenseCategory.purchase, ExpenseCategory.other),
+            ExpenseCategory.categoriesFor(ProjectType.daily))
+        assertEquals("市内交通（打车）", ExpenseCategory.displayLabel(ExpenseCategory.taxi, ProjectType.daily))
+        assertEquals("打车", ExpenseCategory.displayLabel(ExpenseCategory.taxi, ProjectType.business))
+        assertEquals("采购", ExpenseCategory.displayLabel(ExpenseCategory.purchase, ProjectType.daily))
+        // 日常历史遗留类别保留原名称展示，但编辑时归一到其他
+        assertEquals("住宿", ExpenseCategory.displayLabel(ExpenseCategory.hotel, ProjectType.daily))
+        assertEquals(ExpenseCategory.other, ExpenseCategory.normalizeForProject(ExpenseCategory.hotel, ProjectType.daily))
+        assertEquals(ExpenseCategory.purchase, ExpenseCategory.normalizeForProject(ExpenseCategory.purchase, ProjectType.daily))
+        assertEquals(ExpenseCategory.hotel, ExpenseCategory.normalizeForProject(ExpenseCategory.hotel, ProjectType.business))
+    }
+
+    @Test
+    fun sortAndDisplayDatePreferActualThenInvoiceThenLegacy() {
+        val stay = Expense(projectId = 1, category = ExpenseCategory.hotel, title = "h", amount = 1.0,
+            date = d(2026, 10, 12), invoiceDate = d(2026, 10, 13), type = ExpenseType.manual,
+            dateFrom = d(2026, 10, 11), dateTo = d(2026, 10, 12))
+        assertEquals(d(2026, 10, 11), sortDate(stay))
+        assertEquals(d(2026, 10, 11) to d(2026, 10, 12), itineraryRange(stay))
+        val stayNoRange = stay.copy(dateFrom = null, dateTo = null)
+        assertEquals(d(2026, 10, 13), sortDate(stayNoRange))
+        assertNull(itineraryRange(stayNoRange))
+        val courier = Expense(projectId = 1, category = ExpenseCategory.courier, title = "c", amount = 1.0,
+            date = d(2026, 10, 8), invoiceDate = d(2026, 10, 10), type = ExpenseType.manual,
+            dateFrom = d(2026, 10, 1), dateTo = d(2026, 10, 2))
+        // 快递不支持行程区间，datFrom 不参与排序
+        assertEquals(d(2026, 10, 10), sortDate(courier))
+        val legacy = courier.copy(invoiceDate = null)
+        assertEquals(d(2026, 10, 8), displayDate(legacy))
+    }
+
+    @Test
+    fun allowanceFallsBackToInvoiceDateWhenNoItinerary() {
+        val list = listOf(
+            Expense(projectId = 1, category = ExpenseCategory.ticket, title = "去程", amount = 500.0,
+                date = d(2026, 10, 1), invoiceDate = d(2026, 10, 10), type = ExpenseType.manual),
+            Expense(projectId = 1, category = ExpenseCategory.hotel, title = "住宿", amount = 300.0,
+                date = d(2026, 10, 1), invoiceDate = d(2026, 10, 11), type = ExpenseType.manual),
+            Expense(projectId = 1, category = ExpenseCategory.flight, title = "返程", amount = 990.0,
+                date = d(2026, 10, 1), invoiceDate = d(2026, 10, 15), type = ExpenseType.manual)
+        )
+        val r = AllowanceCalculator.compute(list, AllowanceConfig(100.0, true))
+        assertEquals(6, r.totalTripDays)
+        assertEquals(3, r.eligibleDays)
+        assertEquals(300.0, r.amount, 0.001)
+    }
+
+    @Test
+    fun exportSignatureCoversProjectTypeAndInvoiceDate() {
+        val project = Project(id = 1, title = "项目", startDate = d(2026, 10, 10), type = ProjectType.business)
+        val expense = Expense(id = 1, projectId = 1, category = ExpenseCategory.ticket, title = "车票",
+            amount = 100.0, date = d(2026, 10, 10), invoiceDate = d(2026, 10, 16),
+            type = ExpenseType.pdfInvoice, dateFrom = d(2026, 10, 10), dateTo = d(2026, 10, 11))
+        val settings = ExportSettings()
+        val base = buildExportSignature(project, listOf(expense), settings)
+        assertNotEquals(base, buildExportSignature(project.copy(type = ProjectType.daily), listOf(expense), settings))
+        assertNotEquals(base, buildExportSignature(project, listOf(expense.copy(invoiceDate = d(2026, 10, 17))), settings))
+        assertNotEquals(base, buildExportSignature(project, listOf(expense), settings.copy(blankTicketPages = false)))
+    }
+
+    @Test
     fun modelHelpers() {
         assertEquals(ExpenseCategory.hotel, ExpenseCategory.fromName("hotel"))
+        assertEquals(ExpenseCategory.ticket, ExpenseCategory.fromName("transport"))
+        assertEquals(ExpenseCategory.flight, ExpenseCategory.fromName("flight"))
         assertEquals(ExpenseCategory.other, ExpenseCategory.fromName("unknown"))
         assertEquals("1 年", durationLabel("year"))
         assertEquals("2026-12-31", formatExpiryDate("2026-12-31T10:00:00Z"))

@@ -1,20 +1,37 @@
 package com.tyco.fapiao_box.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tyco.fapiao_box.FapiaoApp
 import com.tyco.fapiao_box.model.durationLabel
 import com.tyco.fapiao_box.model.formatExpiryDate
@@ -22,13 +39,35 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** 轻量复制图标（material-icons-core 不含 ContentCopy）。 */
+private val CopyIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "Copy", defaultWidth = 24.dp, defaultHeight = 24.dp,
+        viewportWidth = 24f, viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.NonZero
+        ) {
+            moveTo(16f, 1f); lineTo(4f, 1f); lineTo(4f, 15f); lineTo(6f, 15f); lineTo(6f, 3f); lineTo(16f, 3f); close()
+        }
+        path(
+            stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f
+        ) {
+            moveTo(8f, 5f); lineTo(20f, 5f); lineTo(20f, 21f); lineTo(8f, 21f); close()
+        }
+    }.build()
+}
+
+private var lastAccountRefreshAt = 0L
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LoginScreen(onBack: () -> Unit, onDone: () -> Unit) {
+fun LoginScreen(initialTab: Int = 0, onBack: () -> Unit, onDone: (Boolean) -> Unit) {
     val app = FapiaoApp.from(LocalContext.current)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf(initialTab.coerceIn(0, 1)) }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var nickname by remember { mutableStateOf("") }
@@ -44,25 +83,38 @@ fun LoginScreen(onBack: () -> Unit, onDone: () -> Unit) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
             TabRow(selectedTabIndex = tab) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("登录") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("注册") })
+                Tab(selected = tab == 0, onClick = { tab = 0; status = "" }, text = { Text("登录") })
+                Tab(selected = tab == 1, onClick = { tab = 1; status = "" }, text = { Text("注册") })
             }
             Spacer(Modifier.height(20.dp))
-            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("邮箱") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = email, onValueChange = { email = it }, label = { Text("邮箱") }, singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.fillMaxWidth()
+            )
             Spacer(Modifier.height(12.dp))
-            OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("密码") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = password, onValueChange = { password = it }, label = { Text("密码") }, singleLine = true,
+                supportingText = { Text("至少 8 位") },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
+            )
             if (tab == 1) {
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(value = nickname, onValueChange = { nickname = it }, label = { Text("昵称（可选）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
             Button(
                 onClick = {
                     if (loading) return@Button
                     val e = email.trim()
-                    if (!e.contains("@") || password.length < 6) {
-                        scope.launch { snackbar.showSnackbar("请输入有效邮箱和至少 6 位密码") }
+                    val emailOk = Regex("""^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}${'$'}""").matches(e)
+                    if (!emailOk) {
+                        scope.launch { snackbar.showSnackbar("请输入有效邮箱地址") }
+                        return@Button
+                    }
+                    if (password.length < 8) {
+                        scope.launch { snackbar.showSnackbar("密码至少需要 8 位") }
                         return@Button
                     }
                     loading = true
@@ -73,13 +125,15 @@ fun LoginScreen(onBack: () -> Unit, onDone: () -> Unit) {
                                 app.auth.login(e, password)
                             } else {
                                 status = "正在获取验证码…"
-                                val cap = app.auth.fetchCaptcha() ?: throw Exception("无法获取验证码，请稍后重试")
+                                val cap = app.auth.fetchCaptcha() ?: throw Exception("无法获取验证码，请检查网络后重试")
                                 status = "正在完成安全验证…"
-                                val nonce = app.auth.solveCaptcha(cap.challenge, cap.difficulty) ?: throw Exception("验证超时，请重试")
+                                val nonce = app.auth.solveCaptcha(cap.challenge, cap.difficulty) ?: throw Exception("安全验证超时，请重试")
                                 status = "正在注册…"
                                 app.auth.register(e, password, nickname.trim().ifEmpty { null }, cap.challenge, nonce)
                             }
-                            onDone()
+                            val mustChange = app.auth.currentUser()?.mustChangePassword == true
+                            status = ""
+                            onDone(mustChange)
                         } catch (ex: Exception) {
                             status = ""
                             snackbar.showSnackbar(ex.message ?: "操作失败，请稍后重试")
@@ -107,14 +161,30 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
     val app = FapiaoApp.from(LocalContext.current)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val clipboard = LocalClipboardManager.current
     val user by app.auth.user.collectAsState()
     var busy by remember { mutableStateOf(false) }
     var prefixDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
 
+    suspend fun silentRefresh() {
+        val now = System.currentTimeMillis()
+        if (now - lastAccountRefreshAt < 60_000L) return
+        lastAccountRefreshAt = now
+        withContext(Dispatchers.IO) { try { app.auth.refreshUser() } catch (_: Exception) {} }
+    }
+
     LaunchedEffect(Unit) {
         if (app.auth.currentUser() == null) withContext(Dispatchers.IO) { app.auth.restoreLocal() }
-        withContext(Dispatchers.IO) { try { app.auth.refreshUser() } catch (_: Exception) {} }
+        silentRefresh()
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) scope.launch { silentRefresh() }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Scaffold(
@@ -140,7 +210,8 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
                     u.planExpired -> "会员已过期"
                     else -> "免费版"
                 },
-                icon = "👤"
+                icon = "👤",
+                showAmount = false
             )
             Spacer(Modifier.height(14.dp))
             if (u.mustChangePassword) {
@@ -161,12 +232,30 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
                     Text("专属收票地址", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(addr ?: "尚未分配，请稍后下拉刷新", fontWeight = FontWeight.W600, fontSize = 15.sp)
+                    SelectionContainer {
+                        Text(addr ?: "尚未分配，正在自动同步…", fontWeight = FontWeight.W600, fontSize = 15.sp)
+                    }
                     if (ma.hasDifferentOriginal) {
                         Text("默认地址：${ma.originalAddress}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text("邮箱服务状态：${ma.mailbox?.status ?: "待开通"}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            val a = addr ?: return@Button
+                            clipboard.setText(AnnotatedString(a))
+                            scope.launch { snackbar.showSnackbar("已复制收票地址") }
+                        },
+                        enabled = !addr.isNullOrEmpty(),
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Icon(CopyIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("复制收票地址", fontWeight = FontWeight.W600)
+                    }
+                    if (addr.isNullOrEmpty()) {
+                        Text("收票地址尚未同步，请稍候，页面会自动刷新", fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { prefixDialog = true }, enabled = !busy) { Text("自定义前缀") }
@@ -193,25 +282,20 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
             Spacer(Modifier.height(16.dp))
             Text("权益与操作", fontWeight = FontWeight.W700, fontSize = 15.sp)
             Spacer(Modifier.height(4.dp))
-            ListTile(leading = { Text("🎟") }, title = { Text("激活码兑换") }, subtitle = { Text("输入激活码开通或续期会员权益") }, onClick = onActivate)
-            ListTile(leading = { Text("🔑") }, title = { Text("修改密码") }, onClick = { onChangePassword(false) })
-            ListTile(leading = { Text("🔄") }, title = { Text("刷新账号状态") }, onClick = {
-                scope.launch {
-                    val fresh = app.auth.refreshUser()
-                    snackbar.showSnackbar(if (fresh != null) "账号状态已更新" else "刷新失败，请检查网络")
-                }
-            })
-            ListTile(leading = { Text("🚪") }, title = { Text("退出登录") }, onClick = {
+            ListTile(leading = { AccountActionIcon(Icons.Default.Star) }, title = { Text("激活码兑换") }, subtitle = { Text("输入激活码开通或续期会员权益") }, onClick = onActivate, leadingWidth = 44.dp)
+            ListTile(leading = { AccountActionIcon(Icons.Default.Lock) }, title = { Text("修改密码") }, onClick = { onChangePassword(false) }, leadingWidth = 44.dp)
+            ListTile(leading = { AccountActionIcon(Icons.Default.ExitToApp) }, title = { Text("退出登录") }, leadingWidth = 44.dp, onClick = {
                 scope.launch {
                     withContext(Dispatchers.IO) { app.auth.logout() }
                     onBack()
                 }
             })
             ListTile(
-                leading = { Text("⚠️", color = MaterialTheme.colorScheme.error) },
+                leading = { AccountActionIcon(Icons.Default.Warning, MaterialTheme.colorScheme.error) },
                 title = { Text("注销账号", color = MaterialTheme.colorScheme.error) },
                 subtitle = { Text("注销后账号与云端数据将无法恢复", fontSize = 12.sp) },
-                onClick = { deleteDialog = true }
+                onClick = { deleteDialog = true },
+                leadingWidth = 44.dp
             )
             Spacer(Modifier.height(10.dp))
             Text("购买说明：当前版本不提供应用内支付。如需开通或续期，请在官网或联系作者获取激活码，再到「激活码兑换」中兑换。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -277,6 +361,16 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
     }
 }
 
+@Composable
+private fun AccountActionIcon(icon: ImageVector, tint: Color = MaterialTheme.colorScheme.primary) {
+    Box(
+        Modifier.size(34.dp).background(tint.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActivateScreen(onBack: () -> Unit) {
@@ -338,7 +432,7 @@ fun ChangePasswordScreen(forced: Boolean, onBack: () -> Unit) {
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(12.dp))
             }
-            OutlinedTextField(value = newPwd, onValueChange = { newPwd = it }, label = { Text("新密码（至少 6 位）") }, singleLine = true,
+            OutlinedTextField(value = newPwd, onValueChange = { newPwd = it }, label = { Text("新密码（至少 8 位）") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(value = confirmPwd, onValueChange = { confirmPwd = it }, label = { Text("确认新密码") }, singleLine = true,
@@ -346,7 +440,7 @@ fun ChangePasswordScreen(forced: Boolean, onBack: () -> Unit) {
             Spacer(Modifier.height(20.dp))
             Button(onClick = {
                 if (loading) return@Button
-                if (newPwd.length < 6) { scope.launch { snackbar.showSnackbar("新密码至少 6 位") }; return@Button }
+                if (newPwd.length < 8) { scope.launch { snackbar.showSnackbar("新密码至少需要 8 位") }; return@Button }
                 if (newPwd != confirmPwd) { scope.launch { snackbar.showSnackbar("两次输入的新密码不一致") }; return@Button }
                 loading = true
                 scope.launch {

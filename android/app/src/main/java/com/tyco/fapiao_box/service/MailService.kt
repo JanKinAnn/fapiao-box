@@ -68,12 +68,20 @@ class MailService(
                     val s = session.getStore(if (endpoint.ssl) "imaps" else "imap")
                     s.connect(endpoint.host, endpoint.port, endpoint.username, endpoint.password)
                     store = s; connected = true; break
+                } catch (e: javax.mail.AuthenticationFailedException) {
+                    lastError = e
+                    break
                 } catch (e: Exception) {
                     lastError = e
                     if (attempt < 2) Thread.sleep(600L * (attempt + 1))
                 }
             }
-            if (!connected) return@withContext MailSyncResult(0, lastError?.message ?: "连接邮箱失败", true)
+            if (!connected) {
+                val authFailed = lastError is javax.mail.AuthenticationFailedException
+                val msg = if (authFailed) "邮箱密码验证失败，请刷新账号状态或重新登录后重试"
+                    else "连接邮箱失败：${lastError?.message ?: lastError}"
+                return@withContext MailSyncResult(0, msg, !authFailed)
+            }
 
             val inbox = store!!.getFolder("INBOX")
             inbox.open(Folder.READ_ONLY)
