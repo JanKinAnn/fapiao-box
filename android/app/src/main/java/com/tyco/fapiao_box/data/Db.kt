@@ -343,6 +343,20 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
         db.delete("mails", "id = ?", arrayOf(mailId.toString()))
     }
 
+    /** 内部导入失败回滚专用：清理半成品，不写入 mail_deleted，避免后续同步永久跳过该邮件 */
+    fun deleteMailForRetry(mailId: Long, uid: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("mail_attachments", "mail_id = ?", arrayOf(mailId.toString()))
+            db.delete("mails", "id = ?", arrayOf(mailId.toString()))
+            db.delete("mail_deleted", "uid = ?", arrayOf(uid.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun deletedMailUids(): Set<Long> {
         val set = mutableSetOf<Long>()
         readableDatabase.query("mail_deleted", arrayOf("uid"), null, null, null, null, null).use { c -> while (c.moveToNext()) set.add(c.getLong(0)) }

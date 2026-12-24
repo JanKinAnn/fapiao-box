@@ -2,7 +2,6 @@ package com.tyco.fapiao_box.service
 
 import com.tyco.fapiao_box.data.Db
 import com.tyco.fapiao_box.data.FileStore
-import com.tyco.fapiao_box.model.MailboxConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
@@ -12,7 +11,6 @@ import java.util.Date
 import java.util.Properties
 import java.util.zip.ZipInputStream
 import javax.mail.BodyPart
-import javax.mail.Folder
 import javax.mail.Multipart
 import javax.mail.Part
 import javax.mail.Session
@@ -24,95 +22,73 @@ data class MailSyncResult(val newMails: Int, val error: String? = null, val retr
     val ok: Boolean get() = error == null
 }
 
-/** 邮箱收发件服务（IMAP，服务端下发凭据；每批最多 50 封，UID 升序处理）。 */
+/**
+ * 邮箱收件服务：邮件经 Cloudflare Email Routing 进入云端（Worker → R2/D1 → 国内后端暂存 7 天），
+ * App 只经国内 HTTPS API 拉取 .eml 原文并解析，处理成功后 ack；不再直连 IMAP。
+ * 本地 uid 统一取 -serverId（负数），避免与历史 IMAP 版本的正数 uid 冲突。
+ */
 class MailService(
     private val db: Db, private val fs: FileStore, private val pdf: PdfService, private val auth: AuthService
 ) {
-    data class Endpoint(val host: String, val port: Int, val ssl: Boolean, val username: String, val password: String)
-
-    private suspend fun resolveEndpoint(): Endpoint? {
-        var user = auth.user.value ?: return null
-        val fresh = auth.refreshUser()
-        if (fresh != null) user = fresh
-        val mb: MailboxConfig = user.mailAccount.mailbox ?: return null
-        if (!mb.isReady) return null
-        return Endpoint(mb.imapHost!!, mb.imapPort ?: 993, mb.imapSsl, mb.username!!, mb.password!!)
-    }
+    private val parseSession: Session by lazy { Session.getInstance(Properties()) }
 
     suspend fun sync(): MailSyncResult = withContext(Dispatchers.IO) {
-        val user = auth.user.value ?: return@withContext MailSyncResult(0, "请先登录账号", false)
-        val endpoint = resolveEndpoint() ?: run {
-            val status = auth.user.value?.mailAccount?.mailbox?.status
-            val msg = when (status) {
-                "pending" -> "邮箱正在开通中，请稍后重试"
-                "error" -> "邮箱服务开通失败，请联系管理员"
-                else -> "邮箱服务尚未开通"
-            }
-            return@withContext MailSyncResult(0, msg, false)
-        }
-        var store: javax.mail.Store? = null
+        // 更新 auth.user（收件页顶部「收票邮箱：$addr」读的就是它）；内部已吞异常，仅 sessionExpired 才 clearLocal()
+        auth.refreshUser()
+        if (auth.user.value == null) return@withContext MailSyncResult(0, "请先登录账号", false)
         try {
-            val props = Properties().apply {
-                put("mail.store.protocol", if (endpoint.ssl) "imaps" else "imap")
-                put("mail.imaps.host", endpoint.host); put("mail.imaps.port", endpoint.port.toString())
-                put("mail.imap.host", endpoint.host); put("mail.imap.port", endpoint.port.toString())
-                put("mail.imaps.connectiontimeout", "15000"); put("mail.imaps.timeout", "20000")
-                put("mail.imap.connectiontimeout", "15000"); put("mail.imap.timeout", "20000")
-                put("mail.imaps.ssl.trust", "*"); put("mail.imap.ssl.trust", "*")
-            }
-            val session = Session.getInstance(props)
-            var lastError: Exception? = null
-            var connected = false
-            for (attempt in 0 until 3) {
-                try {
-                    val s = session.getStore(if (endpoint.ssl) "imaps" else "imap")
-                    s.connect(endpoint.host, endpoint.port, endpoint.username, endpoint.password)
-                    store = s; connected = true; break
-                } catch (e: javax.mail.AuthenticationFailedException) {
-                    lastError = e
-                    break
-                } catch (e: Exception) {
-                    lastError = e
-                    if (attempt < 2) Thread.sleep(600L * (attempt + 1))
-                }
-            }
-            if (!connected) {
-                val authFailed = lastError is javax.mail.AuthenticationFailedException
-                val msg = if (authFailed) "邮箱密码验证失败，请刷新账号状态或重新登录后重试"
-                    else "连接邮箱失败：${lastError?.message ?: lastError}"
-                return@withContext MailSyncResult(0, msg, !authFailed)
-            }
+            val ids = auth.api.listMailIds()                       // 服务端升序（最近 500 封）
+            val known = db.existingMailUids()                      // mails ∪ mail_scanned
+            val deleted = db.deletedMailUids()                     // mail_deleted
+            val knownServerIds = known.filter { it < 0 }.map { -it }.toSet()
+            val deletedServerIds = deleted.filter { it < 0 }.map { -it }.toSet()
 
-            val inbox = store!!.getFolder("INBOX")
-            inbox.open(Folder.READ_ONLY)
-            try {
-                val msgs = inbox.messages
-                val uidFolder = inbox as? javax.mail.UIDFolder
-                val allUids = if (uidFolder == null) emptyList() else msgs.mapNotNull { runCatching { uidFolder.getUID(it) }.getOrNull() }
-                val imported = db.existingMailUids()
-                val deleted = db.deletedMailUids()
-                val targets = selectUidsToImport(allUids, imported, deleted)
-                if (targets.isEmpty()) return@withContext MailSyncResult(0)
-                var newMails = 0
-                val failures = mutableListOf<String>()
-                for (uid in targets) {
-                    try {
-                        val msg = (inbox as? javax.mail.UIDFolder)?.getMessageByUID(uid)
-                        if (msg == null) { db.markMailScanned(uid); continue }
-                        if (importMessage(msg as MimeMessage, uid)) newMails++ else db.markMailScanned(uid)
-                    } catch (e: Exception) {
-                        failures.add(e.message ?: e.toString())
+            val targets = selectUidsToImport(ids, knownServerIds, deletedServerIds) // 最新最多 50 封
+            if (targets.isEmpty()) return@withContext MailSyncResult(0)
+
+            var newMails = 0
+            val failures = mutableListOf<String>()
+            for (id in targets) {
+                val bytes = try {
+                    auth.api.fetchMailRaw(id)
+                } catch (e: AuthException) {
+                    if (e.statusCode == 404) {                     // 仅 delete-on-ack 模式下被其他端 ack 删除时出现
+                        db.markMailScanned(-id)
+                        continue
                     }
+                    throw e
                 }
-                if (newMails == 0 && failures.isNotEmpty()) MailSyncResult(0, "邮件处理失败: ${failures.first()}")
-                else MailSyncResult(newMails)
-            } finally {
-                try { inbox.close(false) } catch (_: Exception) {}
+                try {
+                    val msg = try {
+                        MimeMessage(parseSession, ByteArrayInputStream(bytes))
+                    } catch (_: Exception) {
+                        // MIME 本身损坏无法构造：落一条可见占位记录，避免静默丢失和无限重下
+                        db.insertMail(-id, "（邮件原文解析失败，请联系发件方重发）", "", Date(), emptyList())
+                        null
+                    }
+                    if (msg != null) {
+                        if (importMessage(msg, -id)) newMails++ else db.markMailScanned(-id)
+                    }
+                    // 默认只记录 acked_at（best-effort）；即使失败邮件也有 7 天到期兜底清理
+                    runCatching { auth.api.ackMail(id) }
+                } catch (e: Exception) {
+                    // DB/磁盘写入异常：不标 mail_scanned、不 ack，下一轮重新拉取重试（不静默丢信）
+                    failures.add(e.message ?: e.toString())
+                }
             }
+            // newMails > 0 时不带 error，避免收件页把已导入的新邮件误报为「同步失败」
+            if (newMails == 0 && failures.isNotEmpty()) MailSyncResult(0, "邮件处理失败: ${failures.first()}", true)
+            else MailSyncResult(newMails)
+        } catch (e: AuthException) {
+            // 管理员强制改密期间后端对 /me/mail/* 返回 403 FORBIDDEN_MUST_CHANGE_PASSWORD：
+            // 静默跳过（不提示、不让 MailSyncWorker 无限 retry），改密后下次同步自动恢复
+            if (e.code == "FORBIDDEN_MUST_CHANGE_PASSWORD") return@withContext MailSyncResult(0, null, false)
+            val msg = if (e.sessionExpired) "登录状态已失效，请重新登录" else "同步邮件失败：${e.message}"
+            MailSyncResult(0, msg, retryable = !e.sessionExpired)
+        } catch (e: NetworkUnavailableException) {
+            MailSyncResult(0, "网络异常，请稍后重试", true)
         } catch (e: Exception) {
-            MailSyncResult(0, e.message ?: e.toString())
-        } finally {
-            try { store?.close() } catch (_: Exception) {}
+            MailSyncResult(0, e.message ?: e.toString(), true)
         }
     }
 
@@ -123,7 +99,7 @@ class MailService(
         val bodyText = StringBuilder()
         val attachments = mutableListOf<String>()
         collectParts(message, bodyText, attachments)
-        val links = if (attachments.size >= 50) extractLinks(bodyText.toString(), subject) else extractLinks(bodyText.toString(), subject)
+        val links = extractLinks(bodyText.toString(), subject)
 
         val kinds = mutableListOf<String>()
         val kept = mutableListOf<String>()
@@ -135,14 +111,21 @@ class MailService(
                 kept.add(a); kinds.add(if (InvoiceParser.looksLikeDetailSheet(text)) "detail" else "invoice")
             } catch (_: Exception) { kept.add(a); kinds.add("unknown") }
         }
-        if (kept.isEmpty() && links.isEmpty()) return false
+        val finalLinks = if (links.isNotEmpty()) links else extractFallbackLinks(bodyText.toString())
+        // 只有「无有效附件 + 无链接 + 连主题都没有」的纯空邮件才丢弃；其余都保留进列表
+        if (kept.isEmpty() && finalLinks.isEmpty() && subject.isBlank()) {
+            attachments.forEach { fs.delete(it) }
+            return false
+        }
         val receivedAt = try { message.receivedDate ?: message.sentDate } catch (_: Exception) { null } ?: Date()
-        val mailId = db.insertMail(uid, subject, sender, receivedAt, links)
-        if (mailId == null) { kept.forEach { fs.delete(it) }; return false }
+        val mailId = db.insertMail(uid, subject, sender, receivedAt, finalLinks)
+        if (mailId == null) { attachments.forEach { fs.delete(it) }; return false }
         try {
             for (i in kept.indices) db.insertMailAttachment(mailId, kept[i], kinds[i])
         } catch (e: Exception) {
-            db.deleteMail(mailId); kept.forEach { fs.delete(it) }; throw e
+            attachments.forEach { fs.delete(it) }
+            runCatching { db.deleteMailForRetry(mailId, uid) }
+            throw e
         }
         return true
     }
@@ -228,6 +211,8 @@ class MailService(
             if (out.size >= maxFiles) return@wlk
             val lower = (n ?: "").lowercase()
             val ext = if (lower.contains('.')) "." + lower.substringAfterLast('.') else ""
+            // OFD 电子发票本质是 ZIP 容器：必须先按扩展名原样保留，避免落到下方 isZip 被当 ZIP 解开
+            if (ext == ".ofd") { add(b, ".ofd"); return@wlk }
             val isDecor = ext in imageExts && (Regex("""^[a-z0-9]+@[a-z0-9.]+\.(png|jpe?g)${'$'}""").matches(lower) || b.size < 8 * 1024)
             if (isDecor) return@wlk
             if (ext == ".pdf" || ext in imageExts) { add(b, ext); return@wlk }
@@ -255,6 +240,19 @@ class MailService(
             if (u in urls) continue
             urls.add(u)
             if (urls.size >= 3) break
+        }
+        return urls
+    }
+
+    /** 兜底：未命中发票关键词也无附件时，仍保留正文中的 URL（不限关键词、不排除 OSS，最多 5 条），避免漏掉通知类发票邮件。 */
+    private fun extractFallbackLinks(text: String): List<String> {
+        if (text.isEmpty()) return emptyList()
+        val urls = mutableListOf<String>()
+        for (m in Regex("""https?://[^\s"<>'（）】]+""").findAll(text)) {
+            val u = m.value.replace(Regex("""[.,;（）】]+${'$'}"""), "")
+            if (u in urls) continue
+            urls.add(u)
+            if (urls.size >= 5) break
         }
         return urls
     }

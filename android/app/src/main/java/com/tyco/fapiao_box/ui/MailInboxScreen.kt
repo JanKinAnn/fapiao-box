@@ -14,7 +14,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +39,9 @@ fun MailInboxScreen(
     onPickProjectForImport: (List<String>) -> Unit
 ) {
     val app = FapiaoApp.from(LocalContext.current)
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var mails by remember { mutableStateOf<List<Db.MailRow>>(emptyList()) }
@@ -149,6 +155,7 @@ fun MailInboxScreen(
                 Text(listOfNotNull(m.sender, fmtDateTime(m.receivedAt)).joinToString(" · "), fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
+                val importable = attachments.filter { isImportableAttachment(it.path) }
                 if (attachments.isEmpty()) {
                     Text("这封邮件没有可导入的发票附件", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
@@ -157,33 +164,49 @@ fun MailInboxScreen(
                         ListTile(
                             contentPadding = PaddingValues(horizontal = 0.dp),
                             leading = { Text(if (FileStore.isImagePath(a.path)) "🖼" else "📄") },
-                            title = { Text("${if (a.kind == "detail") "明细" else "发票"} ${i + 1}", fontSize = 14.sp) },
+                            title = { Text("${attachmentLabel(a.kind)} ${i + 1}", fontSize = 14.sp) },
                             subtitle = { Text(File(a.path).name, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         )
                     }
-                    Button(
-                        onClick = {
-                            val paths = attachments.map { it.path }
-                            val mailId = m.id
-                            detailMail = null
-                            // 复制到私有发票目录，再走统一的「归属项目 → 添加费用」流程
-                            val copied = paths.mapNotNull { try { app.fs.importFile(it) } catch (_: Exception) { null } }
-                            if (copied.isEmpty()) {
-                                scope.launch { snackbar.showSnackbar("附件导入失败") }
-                            } else {
-                                withContextlessMarkImported(app, mailId, scope)
-                                onPickProjectForImport(copied)
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                    ) { Text("导入到项目") }
+                    if (importable.isNotEmpty()) {
+                        Button(
+                            onClick = {
+                                val paths = importable.map { it.path }
+                                val mailId = m.id
+                                detailMail = null
+                                // 复制到私有发票目录，再走统一的「归属项目 → 添加费用」流程
+                                val copied = paths.mapNotNull { try { app.fs.importFile(it) } catch (_: Exception) { null } }
+                                if (copied.isEmpty()) {
+                                    scope.launch { snackbar.showSnackbar("附件导入失败") }
+                                } else {
+                                    withContextlessMarkImported(app, mailId, scope)
+                                    onPickProjectForImport(copied)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        ) { Text("导入到项目") }
+                    } else {
+                        Text("暂无可直接导入的发票附件（OFD 请从原链接下载 PDF）", fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                    }
                 }
                 if (links.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Text("邮件中的下载链接（${links.size}）", fontWeight = FontWeight.W600, fontSize = 13.sp)
                     for (l in links) {
-                        Text(l, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 4.dp))
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(l, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).clickable {
+                                    runCatching { uriHandler.openUri(l) }.onFailure {
+                                        scope.launch { snackbar.showSnackbar("无法打开链接，请点击复制") }
+                                    }
+                                }.padding(vertical = 4.dp))
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(l))
+                                scope.launch { snackbar.showSnackbar("链接已复制") }
+                            }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("复制", fontSize = 12.sp) }
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -218,7 +241,7 @@ fun MailInboxScreen(
         AlertDialog(
             onDismissRequest = { resetConfirm = false },
             title = { Text("清空收件箱") },
-            text = { Text("将删除应用内已收取的全部邮件记录与附件文件，之后重新同步会从邮箱重新拉取。确定清空吗？") },
+            text = { Text("将删除应用内已收取的全部邮件记录与附件文件，之后重新同步会重新拉取服务器近 7 天内暂存的邮件（已过期清理的不会恢复）。确定清空吗？") },
             confirmButton = {
                 TextButton(onClick = {
                     resetConfirm = false
@@ -240,4 +263,16 @@ fun MailInboxScreen(
 
 private fun withContextlessMarkImported(app: FapiaoApp, mailId: Long, scope: kotlinx.coroutines.CoroutineScope) {
     scope.launch(Dispatchers.IO) { app.db.markMailImported(mailId) }
+}
+
+/** 只有 PDF 与常见图片可导入项目；OFD 等格式保留在收件箱附件中，不参与导入。 */
+private fun isImportableAttachment(path: String): Boolean {
+    val lower = path.lowercase()
+    return lower.endsWith(".pdf") || FileStore.isImagePath(path)
+}
+
+private fun attachmentLabel(kind: String): String = when (kind) {
+    "detail" -> "明细"
+    "invoice" -> "发票"
+    else -> "附件"
 }

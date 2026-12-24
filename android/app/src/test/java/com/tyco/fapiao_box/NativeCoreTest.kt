@@ -2,6 +2,7 @@ package com.tyco.fapiao_box
 
 import com.tyco.fapiao_box.model.*
 import com.tyco.fapiao_box.service.InvoiceParser
+import com.tyco.fapiao_box.service.MailService
 import com.tyco.fapiao_box.service.BlankTicketPage
 import com.tyco.fapiao_box.service.PdfMergeItem
 import com.tyco.fapiao_box.service.PdfService
@@ -558,5 +559,18 @@ G1234
         assertEquals("1 年", durationLabel("year"))
         assertEquals("2026-12-31", formatExpiryDate("2026-12-31T10:00:00Z"))
         assertEquals(2026, Calendar.getInstance().apply { time = parseIsoDate("2026-12-31T10:00:00.000Z")!! }.get(Calendar.YEAR))
+    }
+
+    @Test
+    fun selectUidsToImportKeepsNewest50Missing() {
+        val all = (1L..60L).toList()
+        val imported = setOf(58L)
+        val deleted = setOf(59L)
+        // missing = [1..57, 60]（58 个），取末尾 50 个 → [9..57, 60]，升序且含 60、不含 58/59
+        val expected = (9L..57L).toList() + 60L
+        assertEquals(50, expected.size)
+        assertEquals(expected, MailService.selectUidsToImport(all, imported, deleted))
+        // 超过 50 封只取最新的 50 封
+        assertEquals((51L..100L).toList(), MailService.selectUidsToImport((1L..100L).toList(), emptySet()))
     }
 }

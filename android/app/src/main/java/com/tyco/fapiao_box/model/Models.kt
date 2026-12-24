@@ -170,8 +170,9 @@ data class MailboxConfig(
     val imapPort: Int? = null,
     val imapSsl: Boolean = true
 ) {
+    // 迁移 Cloudflare 后服务端只下发状态（active/pending），不再下发 IMAP 连接信息
     val isReady: Boolean
-        get() = status == "active" && !username.isNullOrEmpty() && !password.isNullOrEmpty() && !imapHost.isNullOrEmpty()
+        get() = status == "active"
 
     fun toJson(): JSONObject = JSONObject()
         .put("status", status).put("address", address ?: JSONObject.NULL)

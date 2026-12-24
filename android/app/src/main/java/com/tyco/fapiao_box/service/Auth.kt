@@ -8,11 +8,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.util.Date
 
 class AuthException(val code: String, override val message: String, val statusCode: Int? = null) : Exception(message) {
     val needsPasswordChange: Boolean get() = code == "FORBIDDEN_MUST_CHANGE_PASSWORD"
@@ -75,6 +73,54 @@ class ApiClient(private val tokenStore: TokenStore) {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** 原始字节请求：用于下载邮件 .eml 原文 / 空体 POST ack，不做 JSON 包装。 */
+    private fun sendRawBytes(method: String, url: String, token: String?, isPost: Boolean): Pair<Int, ByteArray> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = 10000
+        conn.readTimeout = 30000
+        if (token != null) conn.setRequestProperty("Authorization", "Bearer $token")
+        conn.setRequestProperty("Accept", "message/rfc822, application/json")
+        if (isPost) {
+            // POST ack 无请求体：显式定长 0，避免 HttpURLConnection 退化为 chunked 或转 GET
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/octet-stream")
+            conn.setFixedLengthStreamingMode(0)
+            conn.outputStream.use { /* 空体 */ }
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            code to bytes
+        } catch (e: Exception) {
+            throw NetworkUnavailableException()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** 带登录态与 401 刷新重试的字节请求。 */
+    private fun requestBytes(method: String, path: String, isPost: Boolean = false): ByteArray {
+        ensureConfigured()
+        val url = baseUrl + path
+        val token = tokenStore.accessToken
+        val (status, bytes) = sendRawBytes(method, url, token, isPost)
+        if (status in 200..299) return bytes
+        if (status == 401) {
+            when (refreshSingleFlight(token)) {
+                RefreshOutcome.invalid -> throw AuthException("REFRESH_INVALID", "登录状态已失效，请重新登录")
+                RefreshOutcome.transient -> throw NetworkUnavailableException()
+                RefreshOutcome.success -> {
+                    val (status2, bytes2) = sendRawBytes(method, url, tokenStore.accessToken, isPost)
+                    if (status2 in 200..299) return bytes2
+                    throw parseError(status2, String(bytes2, Charsets.UTF_8))
+                }
+            }
+        }
+        throw parseError(status, String(bytes, Charsets.UTF_8))
     }
 
     private fun parseError(status: Int, text: String): AuthException {
@@ -219,6 +265,28 @@ class ApiClient(private val tokenStore: TokenStore) {
 
     fun deleteAccount() {
         request("DELETE", "/me")
+    }
+
+    // ---------- 邮件（云端暂存，App 经 HTTPS 拉取） ----------
+
+    /** 最近 500 封暂存邮件 id（升序）。 */
+    fun listMailIds(): List<Long> {
+        val o = request("GET", "/me/mail/ids") ?: throw AuthException("UNKNOWN", "请求失败")
+        val arr = o.optJSONArray("ids") ?: return emptyList()
+        val out = ArrayList<Long>(arr.length())
+        for (i in 0 until arr.length()) {
+            val v = arr.optLong(i, 0L)
+            if (v > 0) out.add(v)
+        }
+        return out
+    }
+
+    /** 下载一封暂存邮件的 .eml 原文。 */
+    fun fetchMailRaw(id: Long): ByteArray = requestBytes("GET", "/me/mail/messages/$id/raw")
+
+    /** 确认已收取（幂等，空体 POST，服务端返回 204）。 */
+    fun ackMail(id: Long) {
+        requestBytes("POST", "/me/mail/messages/$id/ack", isPost = true)
     }
 }
 
