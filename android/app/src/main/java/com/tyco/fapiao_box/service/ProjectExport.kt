@@ -84,7 +84,7 @@ internal fun buildExportSignature(p: Project, list: List<Expense>, settings: Exp
             } catch (_: Exception) { sb.append(f).append("=missing\n") }
         }
     }
-    sb.append("generator=5")
+    sb.append("generator=6")
     return "native-v2:" + md.digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
@@ -105,7 +105,8 @@ suspend fun exportProjectPdf(
     var totalAttachments = 0
 
     for ((index, e) in list.withIndex()) {
-        val nos = PdfService.paymentNosForExpense(e)
+        val pairs = PdfService.paymentVoucherPairs(e)
+        val nos = pairs.map { it.first }
         if (e.category == ExpenseCategory.allowance) {
             // 差旅补助只属于出差项目；日常项目即使有历史残留也不导出
             if (p.type == ProjectType.business) total += e.amount
@@ -120,14 +121,17 @@ suspend fun exportProjectPdf(
                 path = exportPaths.first(),
                 extraPaths = exportPaths.drop(1),
                 paymentNos = stampNos,
-                paymentAmounts = if (stampNos.isEmpty()) emptyList() else e.paymentAmounts,
+                paymentAmounts = if (stampNos.isEmpty()) emptyList() else pairs.map { it.second },
                 notes = e.notes,
                 stampMode = PdfService.stampModeForExpense(e.category, nos),
                 order = index
             ))
             total += e.amount
             totalAttachments += e.filePaths.size
-        } else if (settings.blankTicketPages && nos.isEmpty()) {
+        } else if (settings.blankTicketPages) {
+            // 无发票附件（含仅有支付单号）统一生成横版空白贴票页；支付单号按盖印设置打印在贴票页上
+            val blankNos = if (settings.stampPaymentNo) nos else emptyList()
+            val blankAmounts = if (blankNos.isEmpty()) emptyList() else pairs.map { it.second }
             blankPages.add(BlankTicketPage(
                 title = e.title,
                 amount = e.amount,
@@ -136,6 +140,8 @@ suspend fun exportProjectPdf(
                 categoryLabel = ExpenseCategory.displayLabel(e.category, p.type),
                 vendor = e.vendor,
                 notes = e.notes,
+                paymentNos = blankNos,
+                paymentAmounts = blankAmounts,
                 order = index
             ))
             total += e.amount
@@ -150,18 +156,18 @@ suspend fun exportProjectPdf(
         return@withContext ExportOutcome(cached.path, cached.fileName, cached.totalAttachments, cached.totalAmount, p.title)
     }
 
-    val dir = app.fs.exportDir
+    val dir = app.fs.projectExportDir(projectId)
     val safeTitle = p.title.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
     val dateStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(p.startDate)
-    var name = "${safeTitle}_发票汇总_$dateStr.pdf"
-    var path = File(dir, name).absolutePath
-    var suffix = 2
-    while (File(path).exists()) {
-        name = "${safeTitle}_发票汇总_${dateStr}_$suffix.pdf"
-        path = File(dir, name).absolutePath
-        suffix++
-    }
+    val name = "${safeTitle}_发票汇总_$dateStr.pdf"
+    val path = File(dir, name).absolutePath
     app.pdf.mergeToPdf(items, path, blankPages)
+    // 只保留最新一份：清理同目录旧文件，以及改名/旧版遗留在 exports 根目录的旧导出
+    dir.listFiles()?.forEach { f -> if (f.isFile && f.absolutePath != path) f.delete() }
+    if (cached != null && cached.path != path) {
+        app.fs.delete(cached.path)
+        app.fs.cleanupOldLegacyExports(cached.path, path)
+    }
     app.fs.writeExportCache(
         projectId,
         FileStore.ExportCacheEntry(signature, path, name, totalAttachments, total)

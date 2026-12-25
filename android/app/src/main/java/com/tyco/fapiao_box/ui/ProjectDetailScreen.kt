@@ -302,7 +302,7 @@ fun ProjectDetailScreen(
 @Composable
 private fun ExpenseCard(e: Expense, onClick: () -> Unit) {
     val hasInvoice = e.filePaths.isNotEmpty()
-    val hasPayment = !e.paymentNo.isNullOrEmpty() || e.paymentNos.isNotEmpty()
+    val hasPayment = !e.paymentNo.isNullOrBlank() || e.paymentNos.any { it.isNotBlank() } || e.paymentAmounts.any { it != null }
     val isPaper = e.type.name == "paperInvoice"
     val range = itineraryRange(e)
     val dateText = if (range != null) fmtDateRange(range.first, range.second) else fmtDate(displayDate(e))
@@ -331,8 +331,9 @@ private fun ExpenseCard(e: Expense, onClick: () -> Unit) {
                 Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (!hasInvoice) PillTag("无发票", Color(0xFFE67700))
                     if (!hasPayment) PillTag("无支付凭证", Color(0xFF868E96))
-                    if (e.paymentNos.size > 1 || (e.paymentNos.isNotEmpty() && e.paymentNo.isNullOrEmpty())) {
-                        PillTag("支付单 ${e.paymentNos.size} 笔", Color(0xFF1971C2))
+                    val realNos = e.paymentNos.count { it.isNotBlank() }
+                    if (realNos > 1) {
+                        PillTag("支付单 $realNos 笔", Color(0xFF1971C2))
                     }
                     if (isPaper) PillTag("纸质票据", Color(0xFF0C8599))
                     if (e.invoiceDate != null) PillTag("开票 ${fmtShortDate(e.invoiceDate)}", Color(0xFF495057))

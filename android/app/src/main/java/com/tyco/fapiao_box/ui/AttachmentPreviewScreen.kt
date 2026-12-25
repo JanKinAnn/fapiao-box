@@ -3,6 +3,7 @@ package com.tyco.fapiao_box.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
@@ -181,7 +182,7 @@ fun AttachmentPreviewScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("盖印支付单号", fontSize = 14.sp, fontWeight = FontWeight.W600)
-                            Text("在发票上打印支付单号和金额", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("在发票、明细和空白贴票页上打印支付单号和金额", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = draft.stampPaymentNo,
@@ -192,7 +193,7 @@ fun AttachmentPreviewScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("空白贴票页", fontSize = 14.sp, fontWeight = FontWeight.W600)
-                            Text("无发票且无支付凭证时打印贴票页", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("没有发票附件时打印横版空白贴票页（仅支付单号会盖印在贴票页上）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = draft.blankTicketPages,
@@ -229,11 +230,19 @@ private fun renderAll(path: String): List<Bitmap> {
                     val h = maxOf(1, (page.height * scale).toInt())
                     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                     bmp.eraseColor(Color.WHITE)
-                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    renderPdfPage(bmp, page)
                     out.add(bmp)
                 }
             }
         }
     }
     return out
+}
+
+/** 将 PDF 页面按位图尺寸等比缩放铺满（与 PdfService.renderPageBitmap 保持一致）。 */
+private fun renderPdfPage(bmp: Bitmap, page: PdfRenderer.Page) {
+    val matrix = Matrix().apply {
+        setScale(bmp.width / page.width.toFloat(), bmp.height / page.height.toFloat())
+    }
+    page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 }

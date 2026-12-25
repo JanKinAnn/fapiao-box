@@ -41,11 +41,13 @@ data class PdfMergeItem(
     val order: Int = 0
 ) {
     val allPaths: List<String> get() = listOf(path) + extraPaths
+    /** 过滤空白占位（兼容「无单号仅有金额」的凭证存储），避免把空串当支付单号盖印。 */
     val allNos: List<String>
-        get() = if (paymentNos.isNotEmpty()) paymentNos else if (paymentNo.isNullOrEmpty()) emptyList() else listOf(paymentNo)
+        get() = (if (paymentNos.isNotEmpty()) paymentNos else if (paymentNo.isNullOrEmpty()) emptyList() else listOf(paymentNo))
+            .filter { it.isNotBlank() }
 }
 
-/** 无发票且无支付凭证的费用：生成 A4 空白贴票页，中间小字提示用户粘贴纸质票据。 */
+/** 无发票附件的费用：生成横置 A4 空白贴票页，仅支付单号按盖印设置打印在页面上。 */
 data class BlankTicketPage(
     val title: String,
     val amount: Double,
@@ -54,6 +56,8 @@ data class BlankTicketPage(
     val categoryLabel: String? = null,
     val vendor: String? = null,
     val notes: String? = null,
+    val paymentNos: List<String> = emptyList(),
+    val paymentAmounts: List<Double?> = emptyList(),
     val order: Int = Int.MAX_VALUE
 )
 
@@ -243,12 +247,17 @@ class PdfService(private val context: Context) {
     }
 
     private fun addBlankTicketPage(result: PdfDocument, item: BlankTicketPage) {
-        val pageW = 595
-        val pageH = 842
+        // 统一横置 A4（与横版票据页一致）；仅支付单号按盖印设置打印在页面底部居中
+        val pageW = 842
+        val pageH = 595
+        val margin = 24.0
         val page = result.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, ++pageCounter).create())
         val canvas = page.canvas
+        val stamps = if (item.paymentNos.isNotEmpty()) stampsFor(item.paymentNos, item.paymentAmounts) else emptyList()
+        val stampZone = if (stamps.isEmpty()) 0.0 else stamps.sumOf { it.height + 4.0 } + 2.0
         val cx = pageW / 2f
-        val cy = pageH / 2f
+        val contentH = (pageH - margin * 2 - stampZone).coerceAtLeast(1.0)
+        val cy = (margin + contentH / 2).toFloat()
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF555555.toInt()
             textSize = 13f
@@ -274,6 +283,17 @@ class PdfService(private val context: Context) {
         line("日期：${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(item.date)}")
         item.vendor?.takeIf { it.isNotBlank() }?.let { line("商户：${it.take(38)}") }
         item.notes?.takeIf { it.isNotBlank() }?.let { line("备注：${it.take(44)}") }
+        if (stamps.isNotEmpty()) {
+            var offset = 4.0
+            for (st in stamps) {
+                val drawW = min(st.width.toDouble(), pageW - margin * 2)
+                val k = drawW / st.width
+                val xT = (pageW - drawW) / 2
+                val yT = pageH - margin - offset - st.height * k
+                drawStamp(canvas, st, xT.toFloat(), yT.toFloat(), drawW.toFloat())
+                offset += st.height * k + 3
+            }
+        }
         result.finishPage(page)
     }
 
@@ -412,16 +432,17 @@ class PdfService(private val context: Context) {
         try {
             val expense = db.getExpense(expenseId) ?: run { fs.delete(mergedPath); return false }
             if (invoicePath !in expense.filePaths || detailPath !in expense.filePaths) { fs.delete(mergedPath); return false }
-            val nos = paymentNosForExpense(expense)
+            val pairs = paymentVoucherPairs(expense)
+            val nos = pairs.map { it.first }
             mergeToPdf(listOf(PdfMergeItem(
                 path = invoicePath, extraPaths = listOf(detailPath), paymentNos = nos,
-                paymentAmounts = expense.paymentAmounts, notes = expense.notes,
+                paymentAmounts = pairs.map { it.second }, notes = expense.notes,
                 stampMode = stampModeForExpense(expense.category, nos)
             )), mergedPath)
             val current = db.getExpense(expenseId)
             if (current == null || invoicePath !in current.filePaths || detailPath !in current.filePaths ||
-                current.category != expense.category || paymentNosForExpense(current) != nos ||
-                current.paymentAmounts != expense.paymentAmounts || current.notes != expense.notes) {
+                current.category != expense.category || paymentVoucherPairs(current) != pairs ||
+                current.notes != expense.notes) {
                 fs.delete(mergedPath); return false
             }
             val updated = current.copy(
@@ -493,10 +514,21 @@ class PdfService(private val context: Context) {
                 item?.path ?: "blank:${blank?.title.orEmpty()}"
             }
 
-        fun paymentNosForExpense(e: Expense): List<String> {
-            if (e.paymentNos.isNotEmpty()) return e.paymentNos
-            return if (e.paymentNo.isNullOrEmpty()) emptyList() else listOf(e.paymentNo)
+        /** 非空支付单号及其对应金额配对（过滤「仅金额无单号」的空占位，保持金额不错位）。 */
+        fun paymentVoucherPairs(e: Expense): List<Pair<String, Double?>> {
+            val rawNos = if (e.paymentNos.isNotEmpty()) e.paymentNos
+            else if (e.paymentNo.isNullOrEmpty()) emptyList()
+            else listOf(e.paymentNo)
+            val out = mutableListOf<Pair<String, Double?>>()
+            for (i in rawNos.indices) {
+                val no = rawNos[i].trim()
+                if (no.isEmpty()) continue
+                out.add(no to e.paymentAmounts.getOrNull(i))
+            }
+            return out
         }
+
+        fun paymentNosForExpense(e: Expense): List<String> = paymentVoucherPairs(e).map { it.first }
 
         fun stampModeForExpense(category: ExpenseCategory, paymentNos: List<String>): StampMode {
             if (paymentNos.size <= 1) return StampMode.invoiceBottom

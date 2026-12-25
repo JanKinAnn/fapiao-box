@@ -80,6 +80,48 @@ class FileStore(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    /** 每个项目的导出目录：exports/project_<id>/，仅保留最新一份汇总 PDF。 */
+    fun projectExportDir(projectId: Long): File = File(exportDir, "project_$projectId").apply { mkdirs() }
+
+    /** 读取缓存 JSON 原始内容（不校验导出文件是否存在，用于清理旧路径）。 */
+    private fun rawReadCacheJson(projectId: Long): JSONObject? {
+        return try {
+            val f = exportCacheFile(projectId)
+            if (!f.exists()) null else JSONObject(f.readText())
+        } catch (_: Exception) { null }
+    }
+
+    /** 删除项目的全部导出产物：缓存指向的旧文件、project_<id> 目录与缓存 JSON。 */
+    fun deleteProjectExports(projectId: Long) {
+        try {
+            val cachedPath = rawReadCacheJson(projectId)?.optString("path")?.takeIf { it.isNotEmpty() }
+            if (cachedPath != null) {
+                delete(cachedPath)
+                cleanupOldLegacyExports(cachedPath, null)
+            }
+            File(exportDir, "project_$projectId").deleteRecursively()
+            exportCacheFile(projectId).delete()
+        } catch (_: Exception) {}
+    }
+
+    /** 清理旧版直接放在 exports/ 根目录的导出文件（含 _2、_3 等历史后缀），keepPath 除外。 */
+    fun cleanupOldLegacyExports(legacyPath: String?, keepPath: String?) {
+        if (legacyPath.isNullOrBlank()) return
+        try {
+            val legacy = File(legacyPath)
+            val exportRoot = exportDir.canonicalFile
+            val parent = legacy.parentFile?.canonicalFile ?: return
+            if (parent != exportRoot) return
+            if (legacy.absolutePath != keepPath) legacy.delete()
+            val name = legacy.name
+            val base = if (name.endsWith(".pdf", ignoreCase = true)) name.dropLast(4) else name
+            val regex = Regex("^" + Regex.escape(base) + "(_\\d+)?\\.pdf$", RegexOption.IGNORE_CASE)
+            exportRoot.listFiles()?.forEach { f ->
+                if (f.isFile && f.absolutePath != keepPath && regex.matches(f.name)) f.delete()
+            }
+        } catch (_: Exception) {}
+    }
+
     fun updateStateFile(): File = File(support, "update_state.json")
 
     companion object {

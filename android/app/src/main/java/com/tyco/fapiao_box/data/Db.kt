@@ -230,7 +230,8 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
         put("amount", e.amount); put("date", dayString(e.date)); put("invoice_date", e.invoiceDate?.let { dayString(it) }); put("vendor", e.vendor)
         put("type", e.type.name); put("file_paths", e.filePaths.joinToString("\n"))
         put("source_file_paths", e.sourceFilePaths.joinToString("\n"))
-        put("payment_no", e.paymentNo); put("payment_nos", e.paymentNos.joinToString("\n"))
+        put("payment_no", e.paymentNos.firstOrNull { it.isNotBlank() } ?: e.paymentNo)
+        put("payment_nos", e.paymentNos.joinToString("\n"))
         put("payment_amounts", e.paymentAmounts.joinToString("\n") { it?.toString() ?: "" })
         put("date_from", e.dateFrom?.let { dayString(it) }); put("date_to", e.dateTo?.let { dayString(it) })
         put("from_station", e.fromStation); put("to_station", e.toStation); put("notes", e.notes)
@@ -254,10 +255,18 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
 
     private fun expenseFromCursor(c: Cursor): Expense {
         val id = c.getLong(c.getColumnIndexOrThrow("id"))
-        val legacy = str(c, "payment_no")
-        val nos = (str(c, "payment_nos") ?: "").split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        val legacy = str(c, "payment_no")?.takeIf { it.isNotBlank() }
+        val rawNos = str(c, "payment_nos") ?: ""
+        val parsedNos = if (rawNos.isEmpty()) emptyList() else rawNos.split("\n").map { it.trim() }
         val rawAmounts = str(c, "payment_amounts") ?: ""
         val amounts = if (rawAmounts.trim().isEmpty()) emptyList() else rawAmounts.split("\n").map { it.trim().toDoubleOrNull() }
+        // 保留空单号占位（仅金额凭证）：按 amount 行数补齐空串，避免与金额错位；旧数据回退 payment_no
+        val nos: List<String> = when {
+            parsedNos.isNotEmpty() -> if (parsedNos.size >= amounts.size) parsedNos else parsedNos + List(amounts.size - parsedNos.size) { "" }
+            amounts.isNotEmpty() && legacy == null -> List(amounts.size) { "" }
+            legacy != null -> listOf(legacy)
+            else -> emptyList()
+        }
         return Expense(
             id = id,
             projectId = c.getLong(c.getColumnIndexOrThrow("project_id")),
@@ -271,7 +280,7 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
             filePaths = (str(c, "file_paths") ?: "").split("\n").filter { it.isNotEmpty() },
             sourceFilePaths = (str(c, "source_file_paths") ?: "").split("\n").filter { it.isNotEmpty() },
             paymentNo = legacy,
-            paymentNos = if (nos.isEmpty() && legacy != null) listOf(legacy) else nos,
+            paymentNos = nos,
             paymentAmounts = amounts,
             dateFrom = parseDay(str(c, "date_from")),
             dateTo = parseDay(str(c, "date_to")),

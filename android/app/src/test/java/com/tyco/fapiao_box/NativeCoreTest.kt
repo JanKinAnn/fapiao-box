@@ -656,13 +656,42 @@ G1234
         assertEquals("已合并行程单", out.notes)
         assertEquals(latest.invoiceDate, out.invoiceDate)
         assertEquals("NEW1", out.paymentNo)
-        assertEquals(listOf("NEW1", "NEW2"), out.paymentNos)
-        assertEquals(listOf(30.0, 26.5), out.paymentAmounts)
+        assertEquals(listOf("NEW1", "", "NEW2"), out.paymentNos)
+        assertEquals(listOf(30.0, 26.5, 26.5), out.paymentAmounts)
 
         val cleared = applyPaymentVouchersToExpense(out, emptyList())
         assertEquals(listOf(merged), cleared.filePaths)
         assertEquals(null, cleared.paymentNo)
         assertEquals(emptyList<String>(), cleared.paymentNos)
         assertEquals(emptyList<Double?>(), cleared.paymentAmounts)
+    }
+
+    @Test
+    fun paymentVoucherPairsFiltersBlankNosAndKeepsAmountsAligned() {
+        val e = Expense(
+            id = 1L, projectId = 2L, category = ExpenseCategory.taxi,
+            title = "测试", type = ExpenseType.manual, amount = 100.0, date = java.util.Date(1700000000000L),
+            paymentNo = "ABC", paymentNos = listOf("", "ABC", " "), paymentAmounts = listOf(50.0, 100.0, 10.0)
+        )
+        assertEquals(listOf("ABC" to 100.0), PdfService.paymentVoucherPairs(e))
+        assertEquals(listOf("ABC"), PdfService.paymentNosForExpense(e))
+
+        // 仅金额无单号：配对为空，但凭证字段保留占位（不丢金额）
+        val amountOnly = e.copy(paymentNo = null, paymentNos = listOf(""), paymentAmounts = listOf(26.5))
+        assertEquals(emptyList<Pair<String, Double?>>(), PdfService.paymentVoucherPairs(amountOnly))
+        assertEquals(emptyList<String>(), PdfService.paymentNosForExpense(amountOnly))
+
+        // 旧数据回退 paymentNo
+        val legacy = amountOnly.copy(paymentNo = "OLD9", paymentNos = emptyList(), paymentAmounts = emptyList())
+        assertEquals(listOf("OLD9" to null), PdfService.paymentVoucherPairs(legacy))
+    }
+
+    @Test
+    fun blankTicketPageDefaultsRemainCompatible() {
+        val blank = BlankTicketPage(title = "无票支出", amount = 12.5, date = java.util.Date(1700000000000L), category = ExpenseCategory.taxi)
+        assertEquals(emptyList<String>(), blank.paymentNos)
+        assertEquals(emptyList<Double?>(), blank.paymentAmounts)
+        val withPay = blank.copy(paymentNos = listOf("P1"), paymentAmounts = listOf(12.5))
+        assertEquals(listOf("P1"), withPay.paymentNos)
     }
 }
