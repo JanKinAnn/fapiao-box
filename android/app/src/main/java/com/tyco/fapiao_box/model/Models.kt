@@ -8,6 +8,8 @@ import java.util.Locale
 enum class ExpenseCategory(val label: String, val color: Long) {
     ticket("车票", 0xFF1971C2),
     flight("机票", 0xFF1C7ED6),
+    refundFee("订退票费", 0xFFD9480F),
+    luggage("行李托运费", 0xFF5F3DC4),
     taxi("打车", 0xFF7048E8),
     courier("快递物流", 0xFF0B7285),
     hotel("住宿", 0xFF0C8599),
@@ -24,7 +26,7 @@ enum class ExpenseCategory(val label: String, val color: Long) {
 
         /** 可按项目类型选择的费用类别（永远不含差旅补助）。 */
         fun categoriesFor(type: ProjectType): List<ExpenseCategory> = when (type) {
-            ProjectType.business -> listOf(ticket, flight, taxi, courier, hotel, food, other)
+            ProjectType.business -> listOf(ticket, flight, refundFee, luggage, hotel, taxi, courier, food, other)
             ProjectType.daily -> listOf(taxi, courier, purchase, other)
         }
 

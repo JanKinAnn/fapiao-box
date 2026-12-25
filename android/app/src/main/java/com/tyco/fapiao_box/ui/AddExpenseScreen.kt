@@ -187,6 +187,10 @@ fun AddExpenseScreen(
         p.toStation?.let { toStation = it }
         if (p.isDidi) isDidi = true
         p.notes?.let { if (notes.isBlank()) notes = it }
+        if (category == ExpenseCategory.refundFee || category == ExpenseCategory.luggage) {
+            dateFrom = null; dateTo = null; dateGuessed = false
+            fromStation = ""; toStation = ""
+        }
     }
 
     fun selectCategory(c: ExpenseCategory) {
@@ -195,6 +199,10 @@ fun AddExpenseScreen(
             dateFrom = null
             dateTo = null
             dateGuessed = false
+        }
+        if (c == ExpenseCategory.refundFee || c == ExpenseCategory.luggage) {
+            fromStation = ""
+            toStation = ""
         }
     }
 
@@ -655,6 +663,46 @@ fun AddExpenseScreen(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
                 ) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text("支付凭证", fontWeight = FontWeight.W600, fontSize = 13.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text("识别或拍照支付截图，也可手动输入单号；用于差额核对与导出盖印",
+                            fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            OutlinedButton(onClick = { if (!busy) voucherPicker.launch("image/*") }, enabled = !busy) { Text("识别凭证", fontSize = 12.sp) }
+                            OutlinedButton(onClick = { if (!busy) launchCamera("voucher") }, enabled = !busy) { Text("拍照凭证", fontSize = 12.sp) }
+                            OutlinedButton(onClick = { manualVoucherDialog = true }) { Text("手动添加单号", fontSize = 12.sp) }
+                        }
+                        if (vouchers.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            for (v in vouchers.toList()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                    PillTag(v.no ?: "（无单号）", MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(v.amount?.let { "¥${fmtMoney(it)}" } ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.weight(1f))
+                                    TextButton(onClick = { vouchers.remove(v) }) { Text("移除", fontSize = 12.sp) }
+                                }
+                            }
+                            val vsum = vouchers.sumOf { it.amount ?: 0.0 }
+                            val amt = amountText.trim().toDoubleOrNull()
+                            if (vsum > 0) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("凭证合计 ¥${fmtMoney(vsum)}" + (if (amt != null && kotlin.math.abs(amt - vsum) >= 0.01) " · 与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - vsum))}" else ""),
+                                    fontSize = 12.sp, color = if (amt != null && kotlin.math.abs(amt - vsum) >= 0.01) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                ) {
                     Column(Modifier.padding(12.dp)) {
                         Text("行程单 / 明细清单", fontWeight = FontWeight.W600, fontSize = 13.sp)
                         Spacer(Modifier.height(4.dp))
@@ -759,34 +807,6 @@ fun AddExpenseScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("备注") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
-
-                Spacer(Modifier.height(16.dp))
-                Text("支付凭证", fontWeight = FontWeight.W600)
-                Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { if (!busy) voucherPicker.launch("image/*") }, enabled = !busy) { Text("识别凭证", fontSize = 12.sp) }
-                    OutlinedButton(onClick = { if (!busy) launchCamera("voucher") }, enabled = !busy) { Text("拍照凭证", fontSize = 12.sp) }
-                    OutlinedButton(onClick = { manualVoucherDialog = true }) { Text("手动添加单号", fontSize = 12.sp) }
-                }
-                if (vouchers.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    for (v in vouchers.toList()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
-                            PillTag(v.no ?: "（无单号）", MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(8.dp))
-                            Text(v.amount?.let { "¥${fmtMoney(it)}" } ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { vouchers.remove(v) }) { Text("移除", fontSize = 12.sp) }
-                        }
-                    }
-                    val vsum = vouchers.sumOf { it.amount ?: 0.0 }
-                    val amt = amountText.trim().toDoubleOrNull()
-                    if (vsum > 0) {
-                        Spacer(Modifier.height(4.dp))
-                        Text("凭证合计 ¥${fmtMoney(vsum)}" + (if (amt != null && kotlin.math.abs(amt - vsum) >= 0.01) " · 与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - vsum))}" else ""),
-                            fontSize = 12.sp, color = if (amt != null && kotlin.math.abs(amt - vsum) >= 0.01) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
 
                 Spacer(Modifier.height(16.dp))
                 Surface(

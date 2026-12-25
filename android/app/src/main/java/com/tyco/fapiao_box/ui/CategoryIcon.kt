@@ -63,6 +63,40 @@ fun CategoryIcon(
                 }
                 line(0.46f, 0.57f, 0.88f, 0.15f)
             }
+            ExpenseCategory.refundFee -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.08f, h * 0.24f),
+                    size = Size(w * 0.84f, h * 0.52f),
+                    cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                    style = stroke
+                )
+                line(0.34f, 0.50f, 0.70f, 0.50f)
+                path {
+                    moveTo(w * 0.44f, h * 0.38f)
+                    lineTo(w * 0.33f, h * 0.50f)
+                    lineTo(w * 0.44f, h * 0.62f)
+                }
+            }
+            ExpenseCategory.luggage -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.20f, h * 0.30f),
+                    size = Size(w * 0.60f, h * 0.52f),
+                    cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+                    style = stroke
+                )
+                path {
+                    moveTo(w * 0.38f, h * 0.30f)
+                    lineTo(w * 0.38f, h * 0.14f)
+                    lineTo(w * 0.62f, h * 0.14f)
+                    lineTo(w * 0.62f, h * 0.30f)
+                }
+                line(0.36f, 0.44f, 0.36f, 0.70f)
+                line(0.64f, 0.44f, 0.64f, 0.70f)
+                circle(0.32f, 0.88f, 0.045f)
+                circle(0.68f, 0.88f, 0.045f)
+            }
             ExpenseCategory.taxi -> {
                 drawRoundRect(
                     color = tint,

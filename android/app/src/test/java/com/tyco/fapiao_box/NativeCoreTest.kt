@@ -486,8 +486,8 @@ G1234
     @Test
     fun categorySetsAndDailyIsolation() {
         assertEquals(
-            listOf(ExpenseCategory.ticket, ExpenseCategory.flight, ExpenseCategory.taxi,
-                ExpenseCategory.courier, ExpenseCategory.hotel, ExpenseCategory.food, ExpenseCategory.other),
+            listOf(ExpenseCategory.ticket, ExpenseCategory.flight, ExpenseCategory.refundFee, ExpenseCategory.luggage,
+                ExpenseCategory.hotel, ExpenseCategory.taxi, ExpenseCategory.courier, ExpenseCategory.food, ExpenseCategory.other),
             ExpenseCategory.categoriesFor(ProjectType.business))
         assertEquals(
             listOf(ExpenseCategory.taxi, ExpenseCategory.courier, ExpenseCategory.purchase, ExpenseCategory.other),
@@ -548,6 +548,7 @@ G1234
         assertNotEquals(base, buildExportSignature(project.copy(type = ProjectType.daily), listOf(expense), settings))
         assertNotEquals(base, buildExportSignature(project, listOf(expense.copy(invoiceDate = d(2026, 10, 17))), settings))
         assertNotEquals(base, buildExportSignature(project, listOf(expense), settings.copy(blankTicketPages = false)))
+        assertNotEquals(base, buildExportSignature(project, listOf(expense), settings.copy(businessSummary = false)))
     }
 
     @Test

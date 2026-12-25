@@ -79,7 +79,7 @@ private val steps = listOf(
     ),
     IntroStep(
         title = "费用类别与差旅补助",
-        subtitle = "出差项目保留车票、机票、住宿等类别，并按票据自动计算差旅补助；日常项目只保留日常类别。",
+        subtitle = "出差项目包含车票、机票、订退票费、行李托运费、住宿等类别，并按票据自动计算差旅补助；日常项目只保留日常类别。",
         points = listOf(
             "示例：10/10 出发、10/15 返程共 6 天，仅算路途+住宿时为 4 天",
             "默认 100 元/天，可按单位标准修改，补助自动更新",
@@ -243,7 +243,7 @@ private fun NewProjectArt() {
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("出差项目", fontSize = 13.sp, fontWeight = FontWeight.W600)
-                    Text("车票 / 机票 / 住宿 / 餐饮", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("车票 / 机票 / 订退票 / 行李托运 / 住宿", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text("￥128.00", fontSize = 13.sp, fontWeight = FontWeight.W700, color = MaterialTheme.colorScheme.primary)
             }

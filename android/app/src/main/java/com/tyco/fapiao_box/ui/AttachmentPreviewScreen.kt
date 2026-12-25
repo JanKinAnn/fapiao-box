@@ -62,6 +62,8 @@ fun AttachmentPreviewScreen(
     var appliedSettings by remember { mutableStateOf(initialSettings) }
     var regenerating by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    // 导出文件名固定，重新生成后 currentPath 字符串不变；用计数器强制 LaunchedEffect 重绘新 PDF
+    var renderNonce by remember { mutableStateOf(0) }
 
     fun applySettings(target: ExportSettings) {
         settings = target
@@ -80,6 +82,7 @@ fun AttachmentPreviewScreen(
                     currentTitle = outcome.fileName
                     currentSubtitle = "共 ${outcome.totalAttachments} 个附件 · 合计 ¥${fmtMoney(outcome.totalAmount)}"
                     currentShareText = "「${outcome.projectTitle}」项目发票汇总（共 ${outcome.totalAttachments} 个附件 · 合计 ¥${fmtMoney(outcome.totalAmount)}）"
+                    renderNonce += 1
                     snackbar.showSnackbar("设置已保存并生效")
                 }
             } catch (e: Exception) {
@@ -88,7 +91,7 @@ fun AttachmentPreviewScreen(
         }
     }
 
-    LaunchedEffect(currentPath) {
+    LaunchedEffect(currentPath, renderNonce) {
         loading = true; error = null
         try {
             pages = withContext(Dispatchers.IO) { renderAll(currentPath) }
@@ -198,6 +201,17 @@ fun AttachmentPreviewScreen(
                         Switch(
                             checked = draft.blankTicketPages,
                             onCheckedChange = { draft = draft.copy(blankTicketPages = it) }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("出差统计页", fontSize = 14.sp, fontWeight = FontWeight.W600)
+                            Text("在横置 A4 白纸上汇总各类票据张数与金额、出差天数、差旅补助和共报销总额（仅出差项目生效）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = draft.businessSummary,
+                            onCheckedChange = { draft = draft.copy(businessSummary = it) }
                         )
                     }
                 }
