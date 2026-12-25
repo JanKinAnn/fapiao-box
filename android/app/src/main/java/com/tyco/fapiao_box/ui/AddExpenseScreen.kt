@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -186,7 +187,16 @@ fun AddExpenseScreen(
         p.toStation?.let { toStation = it }
         if (p.isDidi) isDidi = true
         p.notes?.let { if (notes.isBlank()) notes = it }
-        if (category == ExpenseCategory.refundFee || category == ExpenseCategory.luggage) {
+        if (category == ExpenseCategory.refundFee) {
+            if (dateFrom == null) {
+                val fallback = p.date ?: invoiceDate ?: date
+                dateFrom = fallback
+                dateTo = p.dateTo ?: fallback
+            } else if (dateTo == null) {
+                dateTo = dateFrom
+            }
+        }
+        if (category == ExpenseCategory.luggage) {
             dateFrom = null; dateTo = null; dateGuessed = false
             fromStation = ""; toStation = ""
         }
@@ -199,9 +209,13 @@ fun AddExpenseScreen(
             dateTo = null
             dateGuessed = false
         }
-        if (c == ExpenseCategory.refundFee || c == ExpenseCategory.luggage) {
+        if (c == ExpenseCategory.luggage) {
             fromStation = ""
             toStation = ""
+        }
+        if (c == ExpenseCategory.refundFee && dateFrom == null) {
+            dateFrom = date
+            dateTo = date
         }
     }
 
@@ -704,7 +718,19 @@ fun AddExpenseScreen(
                 }
 
                 val isTicketOrFlight = category == ExpenseCategory.ticket || category == ExpenseCategory.flight
-                if (supportsItineraryDate(category)) {
+                if (category == ExpenseCategory.refundFee) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("产生日期", fontWeight = FontWeight.W600, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { pickDateInitial = dateFrom ?: date; dateTarget = DateTarget.FROM },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.DateRange, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(dateFrom?.let { "产生日期 ${fmtShortDate(it)}" } ?: "选择产生日期", fontSize = 12.sp)
+                    }
+                } else if (supportsItineraryDate(category)) {
                     val fromLabel = when (category) {
                         ExpenseCategory.hotel -> "入住"
                         ExpenseCategory.ticket, ExpenseCategory.flight -> "出发"
@@ -735,7 +761,7 @@ fun AddExpenseScreen(
                         Text("到达日期按票面填写；票面未注明到达日期时默认与出发同日", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                val showRoute = fromStation.isNotBlank() || toStation.isNotBlank() || isTicketOrFlight
+                val showRoute = fromStation.isNotBlank() || toStation.isNotBlank() || isTicketOrFlight || category == ExpenseCategory.refundFee
                 if (showRoute) {
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -842,10 +868,17 @@ fun AddExpenseScreen(
             onConfirm = { d ->
                 when (target) {
                     DateTarget.FROM -> {
-                        if (dateTo != null && d.after(dateTo!!)) dateTo = d
-                        dateFrom = d
-                        date = d
-                        dateGuessed = false
+                        if (category == ExpenseCategory.refundFee) {
+                            dateFrom = d
+                            dateTo = d
+                            date = d
+                            dateGuessed = false
+                        } else {
+                            if (dateTo != null && d.after(dateTo!!)) dateTo = d
+                            dateFrom = d
+                            date = d
+                            dateGuessed = false
+                        }
                     }
                     DateTarget.TO -> {
                         if (dateFrom != null && d.before(dateFrom!!)) dateFrom = d

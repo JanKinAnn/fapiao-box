@@ -259,8 +259,16 @@ fun MailInboxScreen(
         var attachments by remember(m.id) { mutableStateOf<List<Db.MailAttachment>>(emptyList()) }
         var selectedIds by remember(m.id) { mutableStateOf<Set<Long>>(emptySet()) }
         var importingAtt by remember(m.id) { mutableStateOf(false) }
+        var showImportTip by remember(m.id) { mutableStateOf(false) }
+        var importTipShown by remember(m.id) { mutableStateOf(false) }
         val links = remember(m.id) { app.db.mailLinks(m.id) }
-        LaunchedEffect(m.id) { attachments = withContext(Dispatchers.IO) { app.db.mailAttachments(m.id) } }
+        LaunchedEffect(m.id) {
+            attachments = withContext(Dispatchers.IO) { app.db.mailAttachments(m.id) }
+            if (attachments.size > 1 && !importTipShown) {
+                importTipShown = true
+                showImportTip = true
+            }
+        }
         ModalBottomSheet(onDismissRequest = { detailMail = null }) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
                 Text(m.subject?.ifBlank { "（无主题）" } ?: "（无主题）", fontWeight = FontWeight.W700, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -270,7 +278,7 @@ fun MailInboxScreen(
                 if (attachments.isEmpty()) {
                     Text("这封邮件没有可导入的发票附件", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Text("请选择发票和行程单等附件，一键导入到项目", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.W500)
+                    Text("请一次选择一张发票及对应的行程单或清单导入", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.W500)
                     Spacer(Modifier.height(6.dp))
                     Text("附件（${attachments.size}）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     for (a in attachments) {
@@ -370,6 +378,16 @@ fun MailInboxScreen(
                     }
                 }, modifier = Modifier.fillMaxWidth()) { Text("删除这封邮件记录", color = MaterialTheme.colorScheme.error) }
             }
+        }
+        if (showImportTip) {
+            AlertDialog(
+                onDismissRequest = { showImportTip = false },
+                title = { Text("导入提示") },
+                text = { Text("一封邮件可能包含多个事项的票据和清单，请一次只导入一张发票及对应的行程单或清单，避免多张 PDF 一起导入识别错乱。") },
+                confirmButton = {
+                    TextButton(onClick = { showImportTip = false }) { Text("知道了") }
+                }
+            )
         }
     }
 

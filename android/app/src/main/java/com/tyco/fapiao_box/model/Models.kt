@@ -131,10 +131,11 @@ data class Expense(
     val notes: String? = null
 )
 
-/** 这些类别允许使用实际行程/入住区间参与排序与展示。 */
+/** 这些类别允许使用实际行程/入住/发生日期参与排序与展示。 */
 fun supportsItineraryDate(category: ExpenseCategory): Boolean =
     category == ExpenseCategory.hotel || category == ExpenseCategory.ticket ||
-        category == ExpenseCategory.flight || category == ExpenseCategory.taxi
+        category == ExpenseCategory.flight || category == ExpenseCategory.taxi ||
+        category == ExpenseCategory.refundFee
 
 /** 排序使用的主日期：实际开始日期优先，其次开票日期，最后兼容旧记录 date。 */
 fun sortDate(e: Expense): Date = (if (supportsItineraryDate(e.category)) e.dateFrom else null) ?: e.invoiceDate ?: e.date

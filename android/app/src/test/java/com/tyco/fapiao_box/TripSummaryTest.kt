@@ -8,10 +8,14 @@ import com.tyco.fapiao_box.model.ExpenseType
 import com.tyco.fapiao_box.model.Project
 import com.tyco.fapiao_box.model.ProjectType
 import com.tyco.fapiao_box.model.TripSummaryCalculator
+import com.tyco.fapiao_box.model.displayDate
+import com.tyco.fapiao_box.model.itineraryRange
+import com.tyco.fapiao_box.model.sortDate
 import com.tyco.fapiao_box.model.supportsItineraryDate
 import com.tyco.fapiao_box.service.ExportSettings
 import com.tyco.fapiao_box.service.InvoiceParser
 import com.tyco.fapiao_box.service.buildExportSignature
+import com.tyco.fapiao_box.service.exportFileName
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Calendar
@@ -54,8 +58,57 @@ class TripSummaryTest {
         assertEquals(ExpenseCategory.luggage, ExpenseCategory.fromName("luggage"))
         assertEquals("订退票费", ExpenseCategory.refundFee.label)
         assertEquals("行李托运费", ExpenseCategory.luggage.label)
-        assertFalse(supportsItineraryDate(ExpenseCategory.refundFee))
+        assertTrue(supportsItineraryDate(ExpenseCategory.refundFee))
         assertFalse(supportsItineraryDate(ExpenseCategory.luggage))
+    }
+
+    @Test
+    fun trainRefundFeeKeepsOriginalRideDateAndRoute() {
+        val parsed = InvoiceParser.parseEInvoice(
+            """
+            电子发票（铁路电子客票）
+            发票号码：26239260002000011235
+            开票日期：2026年06月03日
+            太原南站 西安北站D1043
+            Taiyuannan Xi'anbei
+            2026年05月29日 20:37开 06车无座 二等座
+            退票费：¥35.50
+            电子客票号：6000220038053090656202026 退票
+            """.trimIndent()
+        )
+        assertEquals(ExpenseCategory.refundFee, parsed.category)
+        assertEquals(35.50, parsed.amount ?: 0.0, 0.001)
+        assertEquals("退票费·太原南站-西安北站", parsed.title)
+        assertEquals(d(2026, 5, 29), parsed.dateFrom)
+        assertEquals(d(2026, 5, 29), parsed.dateTo)
+        assertEquals("太原南站", parsed.fromStation)
+        assertEquals("西安北站", parsed.toStation)
+
+        val expense = Expense(
+            projectId = 1, category = ExpenseCategory.refundFee, title = parsed.title!!, amount = parsed.amount!!,
+            date = parsed.date ?: d(2026, 6, 3), invoiceDate = parsed.invoiceDate, type = ExpenseType.pdfInvoice,
+            dateFrom = parsed.dateFrom, dateTo = parsed.dateTo,
+            fromStation = parsed.fromStation, toStation = parsed.toStation
+        )
+        assertEquals(d(2026, 5, 29), sortDate(expense))
+        assertEquals(d(2026, 5, 29), displayDate(expense))
+        assertEquals(d(2026, 5, 29) to d(2026, 5, 29), itineraryRange(expense))
+    }
+
+    @Test
+    fun exportFileNameAndSignatureFollowProjectDate() {
+        val base = Project(id = 1, title = "11月新疆", startDate = d(2026, 11, 17), endDate = d(2026, 11, 20))
+        assertEquals("11月新疆_发票汇总_20261117.pdf", exportFileName(base))
+        val moved = base.copy(startDate = d(2026, 5, 29), endDate = d(2026, 6, 3))
+        assertEquals("11月新疆_发票汇总_20260529.pdf", exportFileName(moved))
+        assertNotEquals(
+            buildExportSignature(base, emptyList(), ExportSettings()),
+            buildExportSignature(moved, emptyList(), ExportSettings())
+        )
+        assertNotEquals(
+            buildExportSignature(base, emptyList(), ExportSettings()),
+            buildExportSignature(base.copy(title = "改名项目"), emptyList(), ExportSettings())
+        )
     }
 
     @Test

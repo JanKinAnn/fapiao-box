@@ -116,7 +116,8 @@ fun SummaryHeaderCard(
     icon: String = "🧾",
     showAmount: Boolean = true,
     onClick: (() -> Unit)? = null,
-    extraContent: (@Composable ColumnScope.() -> Unit)? = null
+    extraContent: (@Composable ColumnScope.() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
@@ -143,6 +144,10 @@ fun SummaryHeaderCard(
                         if (!subHeader.isNullOrEmpty()) {
                             Text(subHeader, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp, maxLines = 1)
                         }
+                    }
+                    if (trailing != null) {
+                        Spacer(Modifier.width(8.dp))
+                        trailing()
                     }
                 }
                 if (showAmount) {

@@ -61,6 +61,12 @@ internal fun exportSourcePaths(e: Expense, stampPaymentNo: Boolean): List<String
     return e.sourceFilePaths + e.filePaths.drop(1).filter { !FileStore.isMergedInvoicePath(it) && it !in src }
 }
 
+internal fun exportFileName(p: Project): String {
+    val safeTitle = p.title.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
+    val dateStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(p.startDate)
+    return "${safeTitle}_发票汇总_$dateStr.pdf"
+}
+
 internal fun buildExportSignature(p: Project, list: List<Expense>, settings: ExportSettings): String {
     val md = MessageDigest.getInstance("SHA-256")
     val sb = StringBuilder("native-v2|")
@@ -89,7 +95,7 @@ internal fun buildExportSignature(p: Project, list: List<Expense>, settings: Exp
             } catch (_: Exception) { sb.append(f).append("=missing\n") }
         }
     }
-    sb.append("generator=9")
+    sb.append("generator=10")
     return "native-v2:" + md.digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
@@ -167,9 +173,7 @@ suspend fun exportProjectPdf(
     }
 
     val dir = app.fs.projectExportDir(projectId)
-    val safeTitle = p.title.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
-    val dateStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(p.startDate)
-    val name = "${safeTitle}_发票汇总_$dateStr.pdf"
+    val name = exportFileName(p)
     val path = File(dir, name).absolutePath
     app.pdf.mergeToPdf(items, path, blankPages, summary)
     // 只保留最新一份：清理同目录旧文件，以及改名/旧版遗留在 exports 根目录的旧导出

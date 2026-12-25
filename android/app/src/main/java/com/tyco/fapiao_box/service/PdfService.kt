@@ -255,17 +255,16 @@ class PdfService(private val context: Context) {
     }
 
     private fun addBlankTicketPage(result: PdfDocument, item: BlankTicketPage) {
-        // 统一横置 A4（与横版票据页一致）；仅支付单号按盖印设置打印在页面底部居中
+        // 统一横置 A4（与横版票据页一致）；正文居中于左上 1/4 区域，仅支付单号按盖印设置打印在页面底部居中
         val pageW = 842
         val pageH = 595
         val margin = 24.0
         val page = result.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, ++pageCounter).create())
         val canvas = page.canvas
         val stamps = if (item.paymentNos.isNotEmpty()) stampsFor(item.paymentNos, item.paymentAmounts) else emptyList()
-        val stampZone = if (stamps.isEmpty()) 0.0 else stamps.sumOf { it.height + 4.0 } + 2.0
-        val cx = pageW / 2f
-        val contentH = (pageH - margin * 2 - stampZone).coerceAtLeast(1.0)
-        val cy = (margin + contentH / 2).toFloat()
+        val quadrantCx = pageW / 4f
+        val quadrantCy = pageH / 4f
+        val maxTextWidth = (pageW / 2.0 - margin * 2).toFloat()
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF555555.toInt()
             textSize = 13f
@@ -278,19 +277,31 @@ class PdfService(private val context: Context) {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
         }
-        canvas.drawText("空 白 贴 票 页", cx, cy - 76f, titlePaint)
-        var y = cy - 42f
-        fun line(text: String) {
-            canvas.drawText(text, cx, y, bodyPaint)
-            y += 20f
+        fun fitLine(text: String, paint: Paint): String {
+            if (paint.measureText(text) <= maxTextWidth) return text
+            var s = text
+            while (s.length > 1 && paint.measureText("$s…") > maxTextWidth) s = s.dropLast(1)
+            return "$s…"
         }
-        line("在此处粘贴无电子版发票 / 票据")
-        line("金额：¥${String.format(Locale.US, "%.2f", item.amount)}")
-        line("事项：${item.title.take(38)}")
-        line("类别：${item.categoryLabel ?: item.category.label}")
-        line("日期：${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(item.date)}")
-        item.vendor?.takeIf { it.isNotBlank() }?.let { line("商户：${it.take(38)}") }
-        item.notes?.takeIf { it.isNotBlank() }?.let { line("备注：${it.take(44)}") }
+        val lines = mutableListOf<String>()
+        lines.add("在此处粘贴无电子版发票 / 票据")
+        lines.add("金额：¥${String.format(Locale.US, "%.2f", item.amount)}")
+        lines.add("事项：${item.title.take(38)}")
+        lines.add("类别：${item.categoryLabel ?: item.category.label}")
+        lines.add("日期：${SimpleDateFormat("yyyy-MM-dd", Locale.US).format(item.date)}")
+        item.vendor?.takeIf { it.isNotBlank() }?.let { lines.add("商户：${it.take(38)}") }
+        item.notes?.takeIf { it.isNotBlank() }?.let { lines.add("备注：${it.take(44)}") }
+        val titleLineH = 17f
+        val lineGap = 8f
+        val bodyLineH = 20f
+        val blockH = titleLineH + lineGap + lines.size * bodyLineH
+        val top = quadrantCy - blockH / 2f
+        canvas.drawText("空 白 贴 票 页", quadrantCx, top + 13f, titlePaint)
+        var y = top + titleLineH + lineGap + 13f
+        for (line in lines) {
+            canvas.drawText(fitLine(line, bodyPaint), quadrantCx, y, bodyPaint)
+            y += bodyLineH
+        }
         if (stamps.isNotEmpty()) {
             var offset = 4.0
             for (st in stamps) {
