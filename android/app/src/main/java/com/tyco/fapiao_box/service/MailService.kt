@@ -97,6 +97,22 @@ class MailService(
             }
     }
 
+    /**
+     * 轻量探测服务端是否有本地尚未导入（也未被本地删除）的新邮件：
+     * 仅请求一次邮件 ID 列表并与本地记录比对，不拉原文、不 ack、不刷新用户信息，供收件页前 60 秒轮询使用。
+     */
+    suspend fun hasNewServerMails(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val ids = auth.api.listMailIds()
+            if (ids.isEmpty()) return@withContext false
+            val knownServerIds = db.existingMailUids().filter { it < 0 }.map { -it }.toSet()
+            val deletedServerIds = db.deletedMailUids().filter { it < 0 }.map { -it }.toSet()
+            selectUidsToImport(ids, knownServerIds, deletedServerIds).isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun importMessage(message: MimeMessage, uid: Long): Boolean {
         val subject = try { MimeUtility.decodeText(message.subject ?: "") } catch (_: Exception) { message.subject ?: "" }
         val from = try { (message.from?.firstOrNull() as? InternetAddress) } catch (_: Exception) { null }

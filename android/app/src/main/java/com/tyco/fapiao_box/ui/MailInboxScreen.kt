@@ -32,7 +32,13 @@ import androidx.compose.ui.unit.sp
 import com.tyco.fapiao_box.FapiaoApp
 import com.tyco.fapiao_box.data.Db
 import com.tyco.fapiao_box.data.FileStore
+import com.tyco.fapiao_box.service.MailService
+import com.tyco.fapiao_box.service.MailSyncPolicy
+import com.tyco.fapiao_box.service.MailSyncQueue
+import com.tyco.fapiao_box.service.SyncDecision
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -66,6 +72,7 @@ fun MailInboxScreen(
     var mails by remember { mutableStateOf<List<Db.MailRow>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var syncing by remember { mutableStateOf(false) }
+    val syncQueue = remember { MailSyncQueue() }
     var detailMail by remember { mutableStateOf<Db.MailRow?>(null) }
     var resetConfirm by remember { mutableStateOf(false) }
 
@@ -74,32 +81,75 @@ fun MailInboxScreen(
         loading = false
     }
 
-    fun sync(manual: Boolean) {
-        if (syncing) return
-        if (!manual && !com.tyco.fapiao_box.service.MailService.shouldAutoSyncMail(app.lastMailAutoSyncAt(), System.currentTimeMillis())) return
-        syncing = true
-        scope.launch {
-            val msg = try {
-                val res = withContext(Dispatchers.IO) {
-                    app.auth.restoreLocal()
-                    app.mailService.sync()
+    suspend fun runSyncLoop(initial: MailSyncPolicy.SyncRequest) {
+        var current: MailSyncPolicy.SyncRequest? = initial
+        try {
+            while (current != null) {
+                val req = current
+                val shouldRun = req.force || MailService.shouldAutoSyncMail(app.lastMailAutoSyncAt(), System.currentTimeMillis())
+                if (shouldRun) {
+                    try {
+                        val res = withContext(Dispatchers.IO) {
+                            app.auth.restoreLocal()
+                            app.mailService.sync()
+                        }
+                        // 手动刷新不更新自动同步冷却时间；仅自动同步成功时记录
+                        if (MailSyncPolicy.shouldRecordAutoSyncTimestamp(req.manual, res.error == null)) {
+                            app.recordMailAutoSyncNow()
+                        }
+                        load()
+                        if (req.manual) {
+                            val msg = when {
+                                res.error != null -> "同步失败：${res.error}"
+                                res.newMails > 0 -> "已导入 ${res.newMails} 封新邮件"
+                                else -> "已是最新"
+                            }
+                            snackbar.showSnackbar(msg)
+                        } else if (res.error == null && res.newMails > 0) {
+                            snackbar.showSnackbar("已导入 ${res.newMails} 封新邮件")
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        if (req.manual) snackbar.showSnackbar("同步失败：${e.message ?: "未知错误"}")
+                    }
                 }
-                if (res.error == null) app.recordMailAutoSyncNow()
-                when {
-                    res.error != null -> "同步失败：${res.error}"
-                    res.newMails > 0 -> "已导入 ${res.newMails} 封新邮件"
-                    else -> "已是最新"
-                }
-            } catch (e: Exception) { "同步失败：${e.message ?: "未知错误"}" }
+                current = syncQueue.finishRound()
+            }
+        } finally {
+            if (current != null) syncQueue.reset()
             syncing = false
-            load()
-            snackbar.showSnackbar(msg)
+        }
+    }
+
+    fun requestSync(manual: Boolean, force: Boolean = manual) {
+        val req = MailSyncPolicy.SyncRequest(manual = manual, force = force)
+        when (syncQueue.request(req)) {
+            SyncDecision.START_NOW -> {
+                syncing = true
+                scope.launch { runSyncLoop(req) }
+            }
+            SyncDecision.QUEUED_FIRST -> {
+                scope.launch { snackbar.showSnackbar("已排队，本次完成后自动补刷") }
+            }
+            SyncDecision.ALREADY_QUEUED -> Unit
         }
     }
 
     LaunchedEffect(Unit) {
         load()
-        sync(manual = false)
+        requestSync(manual = false, force = false)
+        // 进入收件页后前 60 秒轻量轮询：每约 9 秒仅比对一次邮件 ID 列表，确认有新邮件才拉取原文
+        val startMs = System.currentTimeMillis()
+        while (true) {
+            val sleepMs = MailSyncPolicy.pollSleepMs(System.currentTimeMillis() - startMs) ?: break
+            delay(sleepMs)
+            if (!MailSyncPolicy.isWithinEntryPollWindow(System.currentTimeMillis() - startMs)) break
+            if (!syncQueue.isRunning()) {
+                val hasNew = app.mailService.hasNewServerMails()
+                if (hasNew) requestSync(manual = false, force = true)
+            }
+        }
     }
 
     Scaffold(
@@ -109,10 +159,17 @@ fun MailInboxScreen(
                 title = { Text("邮箱收件", fontWeight = FontWeight.W700) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
                 actions = {
-                    if (syncing) {
-                        CircularProgressIndicator(Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        IconButton(onClick = { sync(manual = true) }) { Icon(Icons.Default.Refresh, "刷新同步") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (syncing) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                        // 刷新入口始终保持可点击：同步中再次点击会合并排队一次补刷
+                        IconButton(onClick = { requestSync(manual = true, force = true) }) {
+                            Icon(
+                                Icons.Default.Refresh, "刷新同步",
+                                tint = if (syncing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     IconButton(onClick = onAccount) {
                         Icon(Icons.Default.Person, contentDescription = "账号", tint = MaterialTheme.colorScheme.onSurfaceVariant)
