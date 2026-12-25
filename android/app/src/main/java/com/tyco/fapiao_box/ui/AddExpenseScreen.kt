@@ -234,15 +234,21 @@ fun AddExpenseScreen(
 
     attachDetail = aDet@{ path: String, toastFn: (String) -> Unit ->
         val old = detailPath
-        val text = withContext(Dispatchers.IO) { app.pdf.extractText(path) }
-        val parsed = InvoiceParser.parseEInvoice(text)
-        if (!InvoiceParser.looksLikeDetailSheet(text)) toastFn("该 PDF 看起来不是明细附件，请确认")
-        detailPath = path
-        parsed.dateFrom?.let { dateFrom = it }
-        parsed.dateTo?.let { dateTo = it }
-        parsed.notes?.let { if (notes.isBlank()) notes = it }
-        if (old != null && old != path && ownedPaths.remove(old)) app.fs.delete(old)
-        toastFn("明细附件已添加，保存时自动与发票合并")
+        if (FileStore.isImagePath(path)) {
+            detailPath = path
+            if (old != null && old != path && ownedPaths.remove(old)) app.fs.delete(old)
+            toastFn("行程单/明细图片已添加，保存时自动与发票合并")
+        } else {
+            val text = withContext(Dispatchers.IO) { app.pdf.extractText(path) }
+            val parsed = InvoiceParser.parseEInvoice(text)
+            val isDetail = InvoiceParser.looksLikeDetailSheet(text)
+            detailPath = path
+            parsed.dateFrom?.let { dateFrom = it }
+            parsed.dateTo?.let { dateTo = it }
+            parsed.notes?.let { if (notes.isBlank()) notes = it }
+            if (old != null && old != path && ownedPaths.remove(old)) app.fs.delete(old)
+            toastFn(if (isDetail) "行程单/明细附件已添加，保存时自动与发票合并" else "已作为行程单/明细导入，保存时自动与发票合并")
+        }
     }
 
     suspend fun importAndProcess(srcPath: String) {
@@ -300,10 +306,39 @@ fun AddExpenseScreen(
             scope.launch { importAndProcess(p).also { File(p).delete() } }
         }
     }
-    val detailPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val p = copyUriToCache(uri, "pdf") ?: return@rememberLauncherForActivityResult
-            scope.launch { attachDetailFrom(p).also { File(p).delete() } }
+    val detailPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                var extraCount = 0
+                var okCount = 0
+                busy = true; busyText = "正在导入行程单/明细…"
+                try {
+                    for (uri in uris.take(20)) {
+                        val ext = extFromUri(uri)
+                        if (ext != "pdf" && ext !in listOf("png", "jpg", "webp")) continue
+                        val p = copyUriToCache(uri, ext) ?: continue
+                        try {
+                            val saved = withContext(Dispatchers.IO) { app.fs.importFile(p) }
+                            ownedPaths.add(saved)
+                            if (detailPath == null) {
+                                attachDetail(saved) { msg -> toast(msg) }
+                            } else {
+                                extraPaths.add(saved)
+                                extraCount++
+                            }
+                            okCount++
+                        } catch (e: Exception) {
+                            toast("导入行程单/明细失败：${e.message ?: "文件读取失败"}")
+                        } finally {
+                            File(p).delete()
+                        }
+                    }
+                    if (extraCount > 0) toast("已额外添加 $extraCount 个明细/票据附件，导出时会一并合并")
+                    if (okCount == 0 && uris.isNotEmpty()) toast("请选择 PDF 或常见图片格式的行程单/明细")
+                } finally {
+                    busy = false
+                }
+            }
         }
     }
     fun persistPromptVouchers(list: List<Voucher>) {
@@ -587,25 +622,40 @@ fun AddExpenseScreen(
                         }
                     }
                 }
-                if (detailPath != null) {
-                    Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("明细附件：已添加（保存时自动合并）", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = {
-                                val p = detailPath; detailPath = null
-                                if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
-                            }) { Icon(Icons.Default.Close, "移除", Modifier.size(18.dp)) }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("行程单 / 明细清单", fontWeight = FontWeight.W600, fontSize = 13.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text("可导入行程单、费用明细清单（PDF 或图片，可多选），保存后与发票一并合并导出",
+                            fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { if (!busy) detailPicker.launch(arrayOf("application/pdf", "image/*")) },
+                            enabled = !busy, modifier = Modifier.fillMaxWidth()
+                        ) { Text("导入行程单 / 明细清单", fontSize = 13.sp) }
+                        if (detailPath != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "主明细：${if (FileStore.isImagePath(detailPath!!)) "图片" else "PDF"}（与发票合并）",
+                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                                IconButton(onClick = {
+                                    val p = detailPath; detailPath = null
+                                    if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
+                                }) { Icon(Icons.Default.Close, "移除", Modifier.size(18.dp)) }
+                            }
                         }
                     }
                 }
-                if (filePath != null && detailPath == null) {
-                    TextButton(onClick = { if (!busy) detailPicker.launch(arrayOf("application/pdf")) }, enabled = !busy) {
-                        Text(if (isDidi || category == ExpenseCategory.taxi) "导入行程明细附件（滴滴等）" else "导入明细附件（PDF）", fontSize = 13.sp)
-                    }
-                }
                 if (extraPaths.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("附加票据", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Text("附加明细 / 票据", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     for ((idx, p) in extraPaths.toList().withIndex()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("附加票据 ${idx + 1}（${if (FileStore.isImagePath(p)) "图片" else "PDF"}）", fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)

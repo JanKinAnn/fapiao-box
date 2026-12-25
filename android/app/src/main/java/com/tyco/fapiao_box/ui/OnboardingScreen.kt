@@ -50,19 +50,29 @@ private val steps = listOf(
         )
     ),
     IntroStep(
+        title = "从任意 App 分享发票到本应用",
+        subtitle = "不局限于邮箱收票：在微信、QQ、钉钉、邮箱或文件管理器等任意 App 中，都可以直接把发票分享到本应用导入。",
+        points = listOf(
+            "在任意 App 打开或选中发票文件 → 点「分享」→ 选「发票盒子」",
+            "支持 PDF 电子发票、发票截图/图片，支持一次多选分享",
+            "分享后选择「已有项目」或「新建项目」，自动识别金额和开票信息",
+            "行程单、明细清单也可一起勾选或导入，整理进同一项目"
+        )
+    ),
+    IntroStep(
         title = "登录并查看收票邮箱",
         subtitle = "登录后可获得专属收票地址，把电子发票转发或发送到该地址，附件会自动同步到「收票邮箱」。",
         points = listOf(
             "在「账号与权益」中复制收票地址",
-            "收票地址会自动同步，无需手动刷新",
-            "收到发票附件后可直接导入指定项目"
+            "进入邮箱页会自动查询更新（间隔 5 分钟），也可手动刷新",
+            "收到发票附件后勾选发票、行程单再导入指定项目"
         )
     ),
     IntroStep(
         title = "添加发票与支付凭证",
-        subtitle = "支持导入 PDF 电子发票、拍摄纸质发票，自动识别金额、日期与开票方并预填表单。",
+        subtitle = "支持导入 PDF 电子发票、拍摄纸质发票，也可在添加或编辑费用时随时补充行程单、明细清单。",
         points = listOf(
-            "导入附件后可继续补拍差额票据",
+            "添加/编辑页可导入行程单、明细清单（自动与发票合并）",
             "支付凭证支持识别单号与金额，也可手动添加",
             "开票日期自动读取，不可手动修改"
         )
@@ -204,9 +214,10 @@ private fun OnboardingArt(page: Int) {
         Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
             when (page) {
                 0 -> NewProjectArt()
-                1 -> MailArt()
-                2 -> InvoiceArt()
-                3 -> AllowanceArt()
+                1 -> ShareFromAppArt()
+                2 -> MailArt()
+                3 -> InvoiceArt()
+                4 -> AllowanceArt()
                 else -> ExportArt()
             }
         }
@@ -236,6 +247,42 @@ private fun NewProjectArt() {
                 }
                 Text("￥128.00", fontSize = 13.sp, fontWeight = FontWeight.W700, color = MaterialTheme.colorScheme.primary)
             }
+        }
+    }
+}
+
+@Composable
+private fun ShareFromAppArt() {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        MockCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("任意 App（微信 / QQ / 邮箱 / 文件管理器…）", fontSize = 12.sp, fontWeight = FontWeight.W600)
+                    Spacer(Modifier.height(4.dp))
+                    Text("电子发票.pdf / 发票截图.png", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.W700)
+                }
+                Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primary) {
+                    Text("分享", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.W700,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                }
+            }
+        }
+        Text("↓  选择“分享到”应用", fontSize = 12.sp, fontWeight = FontWeight.W700, color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("发票盒子", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W800, modifier = Modifier.weight(1f))
+                Text("直接接收导入", color = Color.White, fontSize = 12.sp)
+            }
+        }
+        MockCard {
+            Text("选择项目（已有项目 / 新建项目）", fontSize = 12.sp, fontWeight = FontWeight.W600)
+            Spacer(Modifier.height(3.dp))
+            Text("→ 自动识别发票信息，可继续补充支付凭证与明细", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
