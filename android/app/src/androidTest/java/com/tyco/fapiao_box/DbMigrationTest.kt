@@ -130,7 +130,7 @@ class DbMigrationTest {
         val helper = Db(ctx, dbName)
         val db = helper.writableDatabase
         try {
-            assertEquals(12, db.version)
+            assertEquals(13, db.version)
             assertTrue("invoice_date" in columns(db, "expenses"))
 
             // 旧记录不回填 date，invoice_date 一律为空
