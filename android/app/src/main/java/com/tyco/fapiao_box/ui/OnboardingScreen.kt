@@ -136,6 +136,12 @@ fun OnboardingScreen(onSkip: () -> Unit, onFinish: () -> Unit) {
                             )
                         }
                     }
+                    if (page > 0) {
+                        TextButton(
+                            onClick = { page-- },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                        ) { Text("上一步", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
                     Button(
                         onClick = {
                             if (last) onFinish() else page++
@@ -143,12 +149,6 @@ fun OnboardingScreen(onSkip: () -> Unit, onFinish: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().height(50.dp)
                     ) {
                         Text(if (last) "开始使用" else "下一步", fontWeight = FontWeight.W700, fontSize = 15.sp)
-                    }
-                    if (page > 0) {
-                        TextButton(
-                            onClick = { page-- },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("上一步", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
             }

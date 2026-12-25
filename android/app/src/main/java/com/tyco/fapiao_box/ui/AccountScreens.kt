@@ -271,7 +271,13 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
-                            onClick = { prefixDialog = true }, enabled = !busy,
+                            onClick = {
+                                if (u?.isPaid != true) {
+                                    scope.launch { snackbar.showSnackbar("自定义邮箱前缀为付费专属权益，开通会员后可使用") }
+                                } else {
+                                    prefixDialog = true
+                                }
+                            }, enabled = !busy,
                             shape = RoundedCornerShape(22.dp), modifier = Modifier.weight(1f)
                         ) { Text("自定义前缀") }
                         if (u?.isPaid == true && ma.canResetPrefix) {
@@ -363,7 +369,7 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
         }
     }
 
-    if (prefixDialog) {
+    if (prefixDialog && user?.isPaid == true) {
         var prefix by remember { mutableStateOf("") }
         val u = user
         AlertDialog(
