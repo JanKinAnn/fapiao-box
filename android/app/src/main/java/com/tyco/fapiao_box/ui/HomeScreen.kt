@@ -8,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -31,10 +33,14 @@ import com.tyco.fapiao_box.FapiaoApp
 import com.tyco.fapiao_box.MainActivity
 import com.tyco.fapiao_box.data.Db
 import com.tyco.fapiao_box.model.ProjectType
+import com.tyco.fapiao_box.model.UnreimbursedOverview
+import com.tyco.fapiao_box.model.computeUnreimbursedOverview
 import com.tyco.fapiao_box.model.UserState
 import com.tyco.fapiao_box.service.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -42,6 +48,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HomeScreen(
     activity: MainActivity,
+    selectedTab: Int = 0,
+    onTabChange: (Int) -> Unit = {},
     onOpenProject: (Long) -> Unit,
     onNewProject: () -> Unit,
     onLogin: (Int) -> Unit,
@@ -54,9 +62,9 @@ fun HomeScreen(
     val ctx = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     var projects by remember { mutableStateOf<List<Db.ProjectSummary>>(emptyList()) }
-    var yearTotal by remember { mutableStateOf(0.0) }
+    var overview by remember { mutableStateOf(UnreimbursedOverview(0.0, 0.0, 0.0, 0.0)) }
     var loading by remember { mutableStateOf(true) }
-    val pagerState = rememberPagerState(pageCount = { 2 })
+    val pagerState = rememberPagerState(initialPage = selectedTab.coerceIn(0, 1), pageCount = { 2 })
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
@@ -64,11 +72,17 @@ fun HomeScreen(
     var updateInfo by remember { mutableStateOf<com.tyco.fapiao_box.service.UpdateInfo?>(null) }
     val user by app.auth.user.collectAsState()
 
+    val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+
     suspend fun load() {
-        val (p, total) = withContext(Dispatchers.IO) {
-            app.db.listProjects() to app.db.yearTotal(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR))
+        val (p, ov) = withContext(Dispatchers.IO) {
+            app.db.listProjects() to computeUnreimbursedOverview(app.db.unreimbursedByYearAndType(), currentYear)
         }
-        projects = p; yearTotal = total; loading = false
+        projects = p; overview = ov; loading = false
+    }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.distinctUntilChanged().collect { onTabChange(it) }
     }
 
     LaunchedEffect(Unit) {
@@ -134,7 +148,7 @@ fun HomeScreen(
             }
         }
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
+        Column(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize()) {
             TopAppBar(
                 title = { Text("发票盒子", fontWeight = FontWeight.W700, fontSize = 19.sp) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -225,9 +239,43 @@ fun HomeScreen(
                 }
             } else {
                 SummaryHeaderCard(
-                    header = "${java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)}年未报销总额",
-                    amount = yearTotal,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)
+                    header = "${currentYear}年未报销总额",
+                    amount = overview.yearTotal,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                    extraContent = {
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.25f))
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("出差总额（未报销）", color = Color.White.copy(alpha = 0.86f), fontSize = 11.sp)
+                                Spacer(Modifier.height(3.dp))
+                                Text("¥${fmtMoney(overview.yearBusiness)}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.W700)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("日常总额（未报销）", color = Color.White.copy(alpha = 0.86f), fontSize = 11.sp)
+                                Spacer(Modifier.height(3.dp))
+                                Text("¥${fmtMoney(overview.yearDaily)}", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.W700)
+                            }
+                        }
+                        if (overview.prevYearTotal > 0.004) {
+                            Spacer(Modifier.height(10.dp))
+                            Surface(shape = RoundedCornerShape(12.dp), color = Color.White.copy(alpha = 0.18f), modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${currentYear - 1}年未报销总额", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.W600, modifier = Modifier.weight(1f))
+                                    Text("¥${fmtMoney(overview.prevYearTotal)}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.W800)
+                                }
+                            }
+                        }
+                        if (overview.earlierYearsTotal > 0.004) {
+                            Spacer(Modifier.height(6.dp))
+                            Surface(shape = RoundedCornerShape(12.dp), color = Color.White.copy(alpha = 0.14f), modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("更早年份未报销合计", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.W600, modifier = Modifier.weight(1f))
+                                    Text("¥${fmtMoney(overview.earlierYearsTotal)}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.W700)
+                                }
+                            }
+                        }
+                    }
                 )
                 TabRow(
                     selectedTabIndex = pagerState.currentPage,
@@ -267,16 +315,16 @@ fun HomeScreen(
                                 val p = item.project
                                 Surface(
                                     shape = MaterialTheme.shapes.large,
-                                    color = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 1.dp,
-                                    shadowElevation = 1.dp,
+                                    color = if (p.reimbursed) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                                    tonalElevation = if (p.reimbursed) 0.dp else 1.dp,
+                                    shadowElevation = if (p.reimbursed) 0.dp else 1.dp,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                                         .combinedClickable(
                                             onClick = { onOpenProject(p.id!!) },
                                             onLongClick = { deleteTarget = item }
                                         )
                                 ) {
-                                    Column(Modifier.padding(16.dp)) {
+                                    Column(Modifier.padding(16.dp).alpha(if (p.reimbursed) 0.45f else 1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f)) {
                                                 Text(p.title, fontWeight = FontWeight.W700, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

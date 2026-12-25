@@ -375,3 +375,29 @@ data class PaymentVoucherInfo(
     val amount: Double? = null,
     val date: Date? = null
 )
+data class UnreimbursedOverview(
+    val yearBusiness: Double,
+    val yearDaily: Double,
+    val prevYearTotal: Double,
+    val earlierYearsTotal: Double
+) {
+    val yearTotal: Double get() = yearBusiness + yearDaily
+}
+
+/** 纯函数：按「项目起始年份 + 项目类型」汇总未报销金额（rows 元素为 (年份字符串, type名称, 金额)）。 */
+fun computeUnreimbursedOverview(rows: List<Triple<String, String, Double>>, currentYear: Int): UnreimbursedOverview {
+    var yb = 0.0
+    var yd = 0.0
+    var prev = 0.0
+    var earlier = 0.0
+    for ((yrStr, type, amt) in rows) {
+        val yr = yrStr.trim().take(4).toIntOrNull() ?: continue
+        val safe = if (amt.isFinite()) amt else 0.0
+        when {
+            yr == currentYear -> if (type == "daily") yd += safe else yb += safe
+            yr == currentYear - 1 -> prev += safe
+            yr < currentYear - 1 -> earlier += safe
+        }
+    }
+    return UnreimbursedOverview(yb, yd, prev, earlier)
+}

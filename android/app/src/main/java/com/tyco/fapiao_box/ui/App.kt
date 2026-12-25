@@ -71,6 +71,7 @@ sealed interface Screen {
 class Nav {
     val stack = mutableStateListOf<Screen>(Screen.Home)
     var forward by mutableStateOf(true)
+    var homeTabIndex by mutableStateOf(0)
     fun push(s: Screen) { forward = true; stack.add(s) }
     fun pop() { if (stack.size > 1) { forward = false; stack.removeAt(stack.lastIndex) } }
     fun reset() { stack.clear(); stack.add(Screen.Home); forward = false }
@@ -216,6 +217,8 @@ fun AppRoot(activity: MainActivity) {
         when (screen) {
             is Screen.Home -> HomeScreen(
                 activity = activity,
+                selectedTab = nav.homeTabIndex,
+                onTabChange = { nav.homeTabIndex = it },
                 onOpenProject = { nav.push(Screen.ProjectDetail(it)) },
                 onNewProject = { nav.push(Screen.NewProject()) },
                 onLogin = { tab -> nav.push(Screen.Login(tab)) },

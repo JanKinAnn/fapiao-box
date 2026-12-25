@@ -205,6 +205,18 @@ class Db(context: Context, databaseName: String = "trip_expense.db") : SQLiteOpe
         }
     }
 
+    /** 按年份与类型汇总未报销金额（口径与 yearTotal 完全一致）。 */
+    fun unreimbursedByYearAndType(): List<Triple<String, String, Double>> {
+        val out = mutableListOf<Triple<String, String, Double>>()
+        readableDatabase.rawQuery(
+            "SELECT substr(t.start_date, 1, 4) AS yr, t.type AS tp, COALESCE(SUM(e.amount), 0) AS total FROM expenses e JOIN projects t ON t.id = e.project_id WHERE t.reimbursed = 0 AND NOT (t.type = 'daily' AND e.category = 'allowance') GROUP BY yr, tp",
+            null
+        ).use { c ->
+            while (c.moveToNext()) out.add(Triple(c.getString(0) ?: "", c.getString(1) ?: "", c.getDouble(2)))
+        }
+        return out
+    }
+
     /** 年度未报销合计：按项目起始日期归属年份，已报销项目不计入。 */
     fun yearTotal(year: Int): Double {
         readableDatabase.rawQuery("SELECT COALESCE(SUM(e.amount), 0) AS total FROM expenses e JOIN projects t ON t.id = e.project_id WHERE t.start_date LIKE ? AND t.reimbursed = 0 AND NOT (t.type = 'daily' AND e.category = 'allowance')", arrayOf("$year%")).use { c ->

@@ -602,4 +602,32 @@ G1234
         assertTrue(MailService.shouldAutoSyncMail(last, last + interval))
         assertTrue(MailService.shouldAutoSyncMail(last, last + 30 * 60 * 1000L))
     }
+
+    @Test
+    fun computeUnreimbursedOverviewSplitsTypesAndPriorYears() {
+        val rows = listOf(
+            Triple("2027", "business", 1000.0),
+            Triple("2027", "daily", 300.0),
+            Triple("2026", "business", 7656.0),
+            Triple("2026", "daily", 200.0),
+            Triple("2025", "business", 500.0),
+            Triple("2028", "business", 9999.0)
+        )
+        val cur = computeUnreimbursedOverview(rows, 2027)
+        assertEquals(1000.0, cur.yearBusiness, 0.001)
+        assertEquals(300.0, cur.yearDaily, 0.001)
+        assertEquals(1300.0, cur.yearTotal, 0.001)
+        assertEquals(7856.0, cur.prevYearTotal, 0.001)
+        assertEquals(500.0, cur.earlierYearsTotal, 0.001)
+
+        val next = computeUnreimbursedOverview(rows, 2026)
+        assertEquals(7656.0, next.yearBusiness, 0.001)
+        assertEquals(200.0, next.yearDaily, 0.001)
+        assertEquals(500.0, next.prevYearTotal, 0.001)
+        assertEquals(0.0, next.earlierYearsTotal, 0.001)
+
+        val none = computeUnreimbursedOverview(emptyList(), 2026)
+        assertEquals(0.0, none.yearTotal, 0.001)
+        assertEquals(0.0, none.prevYearTotal, 0.001)
+    }
 }
