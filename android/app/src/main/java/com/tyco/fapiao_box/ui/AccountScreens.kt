@@ -126,7 +126,7 @@ fun LoginScreen(initialTab: Int = 0, onBack: () -> Unit, onDone: (Boolean) -> Un
                         try {
                             if (tab == 0) {
                                 status = "正在登录…"
-                                app.auth.login(e, password)
+                                app.auth.login(e, password) { msg -> status = msg }
                             } else {
                                 status = "正在获取验证码…"
                                 val cap = app.auth.fetchCaptcha() ?: throw Exception("无法获取验证码，请检查网络后重试")
@@ -413,23 +413,69 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
     }
 
     if (deleteDialog) {
+        var deletePwd by remember { mutableStateOf("") }
+        var deleteBusy by remember { mutableStateOf(false) }
+        var deleteError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
-            onDismissRequest = { deleteDialog = false },
+            onDismissRequest = { if (!deleteBusy) deleteDialog = false },
             title = { Text("注销账号") },
-            text = { Text("注销后账号数据、收票邮箱与权益将无法恢复，本地费用记录不会被删除。确定继续吗？") },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleteDialog = false
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) { app.auth.api.deleteAccount() }
-                            app.auth.clearLocal()
-                            onBack()
-                        } catch (e: Exception) { snackbar.showSnackbar(e.message ?: "注销失败") }
+            text = {
+                Column {
+                    Text(
+                        "注销后账号数据、收票邮箱与云端权益将无法恢复，本地费用记录不会被删除。请输入当前登录密码确认注销：",
+                        fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = deletePwd,
+                        onValueChange = { deletePwd = it; if (deleteError != null) deleteError = null },
+                        label = { Text("当前登录密码") },
+                        singleLine = true,
+                        enabled = !deleteBusy,
+                        isError = deleteError != null,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (deleteError != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(deleteError ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     }
-                }) { Text("确认注销", color = MaterialTheme.colorScheme.error) }
+                }
             },
-            dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text("取消") } }
+            confirmButton = {
+                TextButton(
+                    enabled = deletePwd.isNotEmpty() && !deleteBusy && !busy,
+                    onClick = {
+                        if (deleteBusy || deletePwd.isEmpty()) return@TextButton
+                        deleteBusy = true
+                        deleteError = null
+                        scope.launch {
+                            try {
+                                app.auth.deleteAccount(deletePwd)
+                                deleteDialog = false
+                                snackbar.showSnackbar("账号已注销")
+                                onBack()
+                            } catch (e: Exception) {
+                                val ae = e as? com.tyco.fapiao_box.service.AuthException
+                                if (ae != null && ae.sessionExpired) {
+                                    app.auth.clearLocal()
+                                    deleteDialog = false
+                                    snackbar.showSnackbar("登录状态已失效，请重新登录后再操作")
+                                } else {
+                                    deleteError = e.message ?: "注销失败，请稍后重试"
+                                }
+                            } finally {
+                                deleteBusy = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (deleteBusy) "正在注销…" else "确认注销", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !deleteBusy, onClick = { deleteDialog = false }) { Text("取消") }
+            }
         )
     }
 }

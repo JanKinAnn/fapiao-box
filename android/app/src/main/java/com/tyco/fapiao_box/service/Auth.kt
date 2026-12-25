@@ -59,7 +59,7 @@ class ApiClient(private val tokenStore: TokenStore) {
         conn.setRequestProperty("Content-Type", "application/json")
         conn.setRequestProperty("Accept", "application/json")
         if (token != null) conn.setRequestProperty("Authorization", "Bearer $token")
-        if (body != null && method != "GET" && method != "DELETE") {
+        if (body != null && method != "GET") {
             conn.doOutput = true
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         }
@@ -110,6 +110,8 @@ class ApiClient(private val tokenStore: TokenStore) {
         val (status, bytes) = sendRawBytes(method, url, token, isPost)
         if (status in 200..299) return bytes
         if (status == 401) {
+            val firstErr = parseError(status, String(bytes, Charsets.UTF_8))
+            if (firstErr.code == "WRONG_PASSWORD" || firstErr.code == "WRONG_OLD_PASSWORD") throw firstErr
             when (refreshSingleFlight(token)) {
                 RefreshOutcome.invalid -> throw AuthException("REFRESH_INVALID", "登录状态已失效，请重新登录")
                 RefreshOutcome.transient -> throw NetworkUnavailableException()
@@ -144,6 +146,8 @@ class ApiClient(private val tokenStore: TokenStore) {
             return try { JSONObject(text) } catch (_: Exception) { null }
         }
         if (status == 401 && auth && !path.startsWith("/auth/")) {
+            val firstErr = parseError(status, text)
+            if (firstErr.code == "WRONG_PASSWORD" || firstErr.code == "WRONG_OLD_PASSWORD") throw firstErr
             when (refreshSingleFlight(token)) {
                 RefreshOutcome.invalid -> throw AuthException("REFRESH_INVALID", "登录状态已失效，请重新登录")
                 RefreshOutcome.transient -> throw NetworkUnavailableException()
@@ -211,9 +215,12 @@ class ApiClient(private val tokenStore: TokenStore) {
         return CaptchaChallenge(o.optString("challenge"), o.optInt("difficulty", 5), o.optInt("expiresIn", 300))
     }
 
-    fun login(email: String, password: String): Triple<String, String, UserState> {
-        val o = request("POST", "/auth/login", JSONObject().put("email", email).put("password", password), auth = false)
-            ?: throw AuthException("UNKNOWN", "请求失败")
+    fun login(email: String, password: String, challenge: String? = null, nonce: String? = null): Triple<String, String, UserState> {
+        val body = JSONObject().put("email", email).put("password", password)
+        if (challenge != null && nonce != null) {
+            body.put("captcha", JSONObject().put("challenge", challenge).put("nonce", nonce))
+        }
+        val o = request("POST", "/auth/login", body, auth = false) ?: throw AuthException("UNKNOWN", "请求失败")
         return Triple(o.getString("accessToken"), o.getString("refreshToken"), UserState.fromJson(o.getJSONObject("user")))
     }
 
@@ -244,7 +251,15 @@ class ApiClient(private val tokenStore: TokenStore) {
         if (oldPassword != null) body.put("oldPassword", oldPassword)
         if (refresh != null) body.put("refreshToken", refresh)
         val o = request("POST", "/me/password", body) ?: throw AuthException("UNKNOWN", "请求失败")
-        return UserState.fromJson(o.getJSONObject("user"))
+        val user = UserState.fromJson(o.getJSONObject("user"))
+        // 后端改密会递增 token_version 使旧 accessToken 立即失效并下发新令牌；原子写入新会话，避免下一次请求先吃一次 401
+        val newAccess = o.optString("accessToken")
+        val newRefresh = o.optString("refreshToken").ifEmpty { refresh.orEmpty() }
+        if (newAccess.isNotEmpty() && newRefresh.isNotEmpty()) {
+            tokenStore.saveSession(newAccess, newRefresh, user)
+            onUserRefreshed?.invoke(user)
+        }
+        return user
     }
 
     fun activate(code: String): ActivationResult {
@@ -263,8 +278,8 @@ class ApiClient(private val tokenStore: TokenStore) {
         return UserState.fromJson(o.getJSONObject("user"))
     }
 
-    fun deleteAccount() {
-        request("DELETE", "/me")
+    fun deleteAccount(password: String) {
+        request("DELETE", "/me", JSONObject().put("password", password))
     }
 
     // ---------- 邮件（云端暂存，App 经 HTTPS 拉取） ----------
@@ -319,9 +334,35 @@ class AuthService(private val tokenStore: TokenStore, val api: ApiClient) {
         _user.value = user
     }
 
-    suspend fun login(email: String, password: String) = withContext(Dispatchers.IO) {
-        val (a, r, u) = api.login(email, password)
+    suspend fun login(email: String, password: String, onStatus: ((String) -> Unit)? = null) = withContext(Dispatchers.IO) {
+        val (a, r, u) = try {
+            api.login(email, password)
+        } catch (e: AuthException) {
+            if (e.code != "CAPTCHA_REQUIRED") throw e
+            onStatus?.invoke("正在完成安全验证…")
+            var lastErr: AuthException = e
+            var solved: Triple<String, String, UserState>? = null
+            repeat(2) {
+                if (solved == null) {
+                    try {
+                        val cap = api.fetchCaptcha()
+                        val nonce = solveCaptcha(cap.challenge, cap.difficulty)
+                            ?: throw AuthException("CAPTCHA_TIMEOUT", "安全验证超时，请稍后重试")
+                        solved = api.login(email, password, cap.challenge, nonce)
+                    } catch (ce: AuthException) {
+                        lastErr = ce
+                        if (ce.code != "CAPTCHA_REQUIRED" && ce.code != "CAPTCHA_INVALID") throw ce
+                    }
+                }
+            }
+            solved ?: throw lastErr
+        }
         saveSession(a, r, u)
+    }
+
+    suspend fun deleteAccount(password: String) = withContext(Dispatchers.IO) {
+        api.deleteAccount(password)
+        clearLocal()
     }
 
     suspend fun register(email: String, password: String, nickname: String?, challenge: String, nonce: String) = withContext(Dispatchers.IO) {
