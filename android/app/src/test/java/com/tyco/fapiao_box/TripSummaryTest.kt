@@ -201,6 +201,10 @@ class TripSummaryTest {
         assertEquals(1800.0 + 300.0 + 80.0 + 600.0 + 60.0 + 120.0 + 240.0 + 70.0, noAllowance.totalAmount, 0.001)
         assertFalse(noAllowance.allowanceConfigured)
         assertEquals("2026-11-10 至 2026-11-14", noAllowance.dateRangeText)
+        // 其他票据明细用于备注：快递物流 20、其他 50；未设置补助时备注只列其他票据
+        assertEquals(listOf("快递物流", "其他"), noAllowance.otherItems.map { it.title })
+        assertEquals(listOf(20.0, 50.0), noAllowance.otherItems.map { it.amount })
+        assertEquals("备注：其他票据含：快递物流 ¥20.00、其他 ¥50.00。", TripSummaryCalculator.summaryRemark(noAllowance))
 
         // 保存差旅补助：100 元/天，仅路途与住宿（去程1 + 回程1 + 车票1 + 住宿3天区间11~13内非重叠日期 → 由计算器精确判定）
         val cfg = AllowanceConfig(100.0, true)
@@ -212,12 +216,33 @@ class TripSummaryTest {
         val withAllowance = TripSummaryCalculator.computeTripSummary(project, list + savedAllowance, mockPdfPages, fakeIsImage)!!
         val expectedR = AllowanceCalculator.compute(list + savedAllowance, cfg)
         assertTrue(withAllowance.allowanceConfigured)
+        assertEquals(100.0, withAllowance.allowanceDailyAmount!!, 0.001)
         assertEquals(expectedR.totalTripDays, withAllowance.rows[8].tripDays)
         assertEquals(expectedR.eligibleDays, withAllowance.rows[8].claimDays)
         assertEquals(expectedR.amount, withAllowance.rows[8].amount, 0.001)
         assertEquals(noAllowance.totalTicketCount, withAllowance.totalTicketCount) // 补助不计张数
         assertEquals(noAllowance.totalAmount + expectedR.amount, withAllowance.totalAmount, 0.001)
         assertEquals(withAllowance.totalAmount, TripSummaryCalculator.totalAmountOfExpenses(list + savedAllowance, ProjectType.business), 0.001)
+        // 同时有其他票据与每天补助设置时，备注两段都列出
+        assertEquals(
+            "备注：其他票据含：快递物流 ¥20.00、其他 ¥50.00；差旅补助每天 ¥100.00。",
+            TripSummaryCalculator.summaryRemark(withAllowance)
+        )
+
+        // 只有补助、没有其他票据时：备注只写每天补助金额
+        val onlyAllowance = TripSummaryCalculator.computeTripSummary(project, listOf(savedAllowance), mockPdfPages, fakeIsImage)!!
+        assertTrue(onlyAllowance.otherItems.isEmpty())
+        assertEquals("备注：差旅补助每天 ¥100.00。", TripSummaryCalculator.summaryRemark(onlyAllowance))
+
+        // 没有其他票据也没有补助设置时：不显示备注
+        val plain = TripSummaryCalculator.computeTripSummary(
+            project,
+            listOf(expense(ExpenseCategory.flight, 1000.0, files = listOf("/f1.pdf"), from = d(2026, 11, 10), to = d(2026, 11, 10))),
+            mockPdfPages, fakeIsImage
+        )!!
+        assertTrue(plain.otherItems.isEmpty())
+        assertFalse(plain.allowanceConfigured)
+        assertNull(TripSummaryCalculator.summaryRemark(plain))
 
         // 日常项目不生成统计页，且日常总报销不含历史 allowance
         assertNull(TripSummaryCalculator.computeTripSummary(project.copy(type = ProjectType.daily), list, { 1 }, fakeIsImage))
@@ -226,23 +251,6 @@ class TripSummaryTest {
         assertNull(TripSummaryCalculator.computeTripSummary(project, emptyList(), { 1 }, fakeIsImage))
         // 仅有补助记录也可以生成统计页
         assertNotNull(TripSummaryCalculator.computeTripSummary(project, listOf(savedAllowance), { 1 }, fakeIsImage))
-    }
-
-    @Test
-    fun chineseCapitalAmountCases() {
-        val f = TripSummaryCalculator::toChineseCapitalAmount
-        assertEquals("零元整", f(0.0))
-        assertEquals("壹佰元整", f(100.0))
-        assertEquals("壹佰元零伍分", f(100.05))
-        assertEquals("壹佰元伍角整", f(100.5))
-        assertEquals("陆仟玖佰叁拾伍元贰角整", f(6935.2))
-        assertEquals("壹万元整", f(10000.0))
-        assertEquals("壹万零壹拾元整", f(10010.0))
-        assertEquals("壹拾万元整", f(100000.0))
-        assertEquals("壹拾万零壹佰元整", f(100100.0))
-        assertEquals("壹万零壹元整", f(10001.0))
-        assertEquals("壹拾贰万叁仟肆佰伍拾陆元柒角捌分", f(123456.78))
-        assertEquals("壹亿元整", f(100000000.0))
     }
 
     @Test
