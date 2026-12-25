@@ -507,7 +507,7 @@ object InvoiceParser {
         }
 
         if (amount == null && isTrain) {
-            Regex("""(?:票价|退票费)[:：]?\s*([\d,]+\.\d{2})""").find(text)?.let { amount = toDouble(it.groupValues[1]) }
+            Regex("""(?:票价|退票费)[:：]?\s*[¥￥]?\s*([\d,]+\.\d{2})""").find(text)?.let { amount = toDouble(it.groupValues[1]) }
         }
         if (category == null) category = categoryHint(text)
         if (isFlight) category = ExpenseCategory.flight else if (isTrain) category = ExpenseCategory.ticket

@@ -1,6 +1,7 @@
 package com.tyco.fapiao_box.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -54,6 +56,7 @@ fun ProjectDetailScreen(
     var exporting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Expense?>(null) }
     var deleteConfirm by remember { mutableStateOf<Expense?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
 
     suspend fun load() {
         val (p, list) = withContext(Dispatchers.IO) { app.db.getProject(projectId) to app.db.listExpenses(projectId) }
@@ -132,7 +135,15 @@ fun ProjectDetailScreen(
                             p.purpose?.takeIf { it.isNotBlank() }
                         ).joinToString(" · "),
                         footer = "${visibleExpenses.size} 笔费用 · $attCount 个附件 · ${p.type.label}",
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
+                        trailing = {
+                            IconButton(
+                                onClick = { showSettings = true },
+                                modifier = Modifier.size(36.dp).background(Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = "项目设置", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                        }
                     )
                 }
                 if (p.type == ProjectType.business) {
@@ -175,9 +186,24 @@ fun ProjectDetailScreen(
         }
     }
 
+    if (showSettings) {
+        project?.let { p ->
+            ProjectSettingsSheet(
+                project = p,
+                onDismiss = { showSettings = false },
+                onSaved = { updated ->
+                    project = updated
+                    showSettings = false
+                    scope.launch { snackbar.showSnackbar("已保存") }
+                }
+            )
+        }
+    }
+
     selected?.let { e ->
         val range = itineraryRange(e)
-        val dateText = if (range != null) fmtDateRange(range.first, range.second) else fmtDate(displayDate(e))
+        val dateText = if (e.category == ExpenseCategory.refundFee) fmtDate(displayDate(e))
+            else if (range != null) fmtDateRange(range.first, range.second) else fmtDate(displayDate(e))
         val type = project?.type ?: ProjectType.business
         ModalBottomSheet(
             onDismissRequest = { selected = null },
@@ -305,7 +331,8 @@ private fun ExpenseCard(e: Expense, onClick: () -> Unit) {
     val hasPayment = !e.paymentNo.isNullOrBlank() || e.paymentNos.any { it.isNotBlank() } || e.paymentAmounts.any { it != null }
     val isPaper = e.type.name == "paperInvoice"
     val range = itineraryRange(e)
-    val dateText = if (range != null) fmtDateRange(range.first, range.second) else fmtDate(displayDate(e))
+    val dateText = if (e.category == ExpenseCategory.refundFee) fmtDate(displayDate(e))
+        else if (range != null) fmtDateRange(range.first, range.second) else fmtDate(displayDate(e))
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
