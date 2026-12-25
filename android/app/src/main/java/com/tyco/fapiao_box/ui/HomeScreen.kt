@@ -398,6 +398,7 @@ fun HomeScreen(
                             val exps = app.db.listExpenses(pid)
                             app.db.deleteProject(pid)
                             for (e in exps) for (f in (e.filePaths + e.sourceFilePaths).distinct()) app.fs.delete(f)
+                            app.fs.deleteProjectExports(pid)
                         }
                         load()
                     }

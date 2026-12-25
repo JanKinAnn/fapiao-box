@@ -89,4 +89,4 @@ scripts/                                          公开仓库防泄露检查与
 
 - 本项目客户端代码采用 [MIT License](LICENSE)。
 - 第三方组件（AndroidX/Compose、ML Kit、PDFBox-Android、JavaMail for Android 等）条款见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- Syncfusion Flutter PDF 按其许可证提供；如将本项目用于商业用途，请自行确认 Syncfusion 与 Google ML Kit 的适用条款。
+- 如将本项目用于商业用途，请自行确认 Google ML Kit 等第三方组件的适用条款。

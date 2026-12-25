@@ -172,12 +172,13 @@ class UpdateService(private val fs: FileStore) {
 
     private fun fetchBuildNumber(tag: String): Int? {
         try {
-            val url = "https://api.github.com/repos/$repoOwner/$repoName/contents/pubspec.yaml?ref=${java.net.URLEncoder.encode(tag, "UTF-8")}"
+            // Kotlin 原生版版本号在 android/version.properties（BUILD_NUMBER=xx）；旧 tag 无该文件时 404 返回 null，由官网 JSON 回退补全
+            val url = "https://api.github.com/repos/$repoOwner/$repoName/contents/android/version.properties?ref=${java.net.URLEncoder.encode(tag, "UTF-8")}"
             val c = open(url, 2000, 2000)
             c.setRequestProperty("Accept", "application/vnd.github.raw+json")
             if (c.responseCode != 200) return null
             val body = c.inputStream.bufferedReader().use { it.readText() }
-            return Regex("""^version:\s*[^\s#]*?\+(\d+)""", RegexOption.MULTILINE).find(body)?.groupValues?.get(1)?.toIntOrNull()
+            return Regex("""^BUILD_NUMBER\s*=\s*(\d+)\s*$""", RegexOption.MULTILINE).find(body)?.groupValues?.get(1)?.toIntOrNull()
         } catch (_: Exception) { return null }
     }
 

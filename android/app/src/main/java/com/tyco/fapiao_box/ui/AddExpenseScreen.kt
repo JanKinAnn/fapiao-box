@@ -94,7 +94,7 @@ fun AddExpenseScreen(
     var diffDialog by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var diffDeferred by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
     var pendingDiffNote by remember { mutableStateOf<String?>(null) }
-    var pendingCameraMode by remember { mutableStateOf("invoice") } // invoice | diff
+    var pendingCameraMode by remember { mutableStateOf("invoice") } // invoice | voucher
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
     var tempCameraFile by remember { mutableStateOf<File?>(null) }
     var pickDateInitial by remember { mutableStateOf(Date()) }
@@ -144,8 +144,11 @@ fun AddExpenseScreen(
                     busy = false
                 }
             }
-            for (i in e.paymentNos.indices) {
-                vouchers.add(Voucher(e.paymentNos[i], e.paymentAmounts.getOrNull(i)))
+            val voucherCount = maxOf(e.paymentNos.size, e.paymentAmounts.size)
+            for (i in 0 until voucherCount) {
+                val no = e.paymentNos.getOrNull(i)?.takeIf { it.isNotBlank() }
+                val amt = e.paymentAmounts.getOrNull(i)
+                if (no != null || amt != null) vouchers.add(Voucher(no, amt))
             }
             if (vouchers.isEmpty() && !e.paymentNo.isNullOrEmpty()) vouchers.add(Voucher(e.paymentNo, null))
         }
@@ -376,37 +379,54 @@ fun AddExpenseScreen(
             }
         }
     }
+    val diffPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val note = pendingDiffNote ?: ""
+        pendingDiffNote = null
+        if (uri == null) {
+            // 用户取消选图：释放保存状态，界面可继续编辑或保存
+            saving = false
+            return@rememberLauncherForActivityResult
+        }
+        val cachePath = copyUriToCache(uri, extFromUri(uri))
+        if (cachePath == null) {
+            saving = false
+            toast("无法读取所选图片")
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            busy = true; busyText = "正在识别差额票据…"
+            var finalNote = note
+            try {
+                val saved = withContext(Dispatchers.IO) { app.fs.importFile(cachePath) }
+                ownedPaths.add(saved); extraPaths.add(saved)
+                var ticketAmount: Double? = null
+                try { ticketAmount = withContext(Dispatchers.IO) { app.ocr.recognizeInvoice(saved).amount } } catch (_: Exception) {}
+                val buf = StringBuilder(note)
+                if (ticketAmount != null) buf.append("（差额票据金额 ¥${fmtMoney(ticketAmount)}）")
+                finalNote = buf.toString()
+                toast("差额票据已添加为附件")
+            } catch (e: Exception) {
+                toast("添加票据失败：${e.message ?: e}")
+            } finally {
+                busy = false
+                File(cachePath).delete()
+            }
+            // 无论成功或失败都走保存流程（成功带备注与票据附件；失败按原备注保存，避免卡在保存中）
+            finishSave(finalNote)
+        }
+    }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = tempCameraFile; tempCameraFile = null; tempCameraUri = null
         val mode = pendingCameraMode
         if (!ok || file == null) {
             pendingCameraMode = "invoice"
             file?.delete()
-            if (mode == "diff") {
-                val note = pendingDiffNote; pendingDiffNote = null
-                if (note != null) finishSave(note)
-            }
             return@rememberLauncherForActivityResult
         }
         val p = file.absolutePath
         scope.launch {
             try {
                 when (mode) {
-                    "diff" -> {
-                        pendingCameraMode = "invoice"
-                        busy = true; busyText = "正在识别差额票据…"
-                        var note = pendingDiffNote ?: ""; pendingDiffNote = null
-                        try {
-                            val saved = app.fs.importFile(p); ownedPaths.add(saved); extraPaths.add(saved)
-                            var ticketAmount: Double? = null
-                            try { ticketAmount = withContext(Dispatchers.IO) { app.ocr.recognizeInvoice(saved).amount } } catch (_: Exception) {}
-                            val buf = StringBuilder(note)
-                            if (ticketAmount != null) buf.append("（差额票据金额 ¥${fmtMoney(ticketAmount)}）")
-                            toast("差额票据已添加为附件")
-                            busy = false
-                            finishSave(buf.toString())
-                        } catch (e: Exception) { busy = false; toast("添加票据失败：${e.message ?: e}"); finishSave(note) }
-                    }
                     "voucher" -> {
                         pendingCameraMode = "invoice"
                         busy = true; busyText = "正在识别支付凭证…"
@@ -442,6 +462,7 @@ fun AddExpenseScreen(
         } catch (e: Exception) {
             f?.delete()
             tempCameraUri = null; tempCameraFile = null; pendingCameraMode = "invoice"
+            saving = false // 防御性兜底：相机启动失败时释放保存状态，避免按钮一直显示「正在保存…」
             toast("无法打开相机：${e.message ?: e}")
         }
     }
@@ -455,8 +476,9 @@ fun AddExpenseScreen(
         if (extraNote != null) appendNote(extraNote)
         val amt = amountText.trim().toDoubleOrNull()
         if (title.isBlank() || amt == null) { toast("请填写事项和有效金额"); saving = false; return@fSave }
-        val nos = vouchers.filter { !it.no.isNullOrEmpty() }.map { it.no!! }
-        val amounts = vouchers.filter { !it.no.isNullOrEmpty() }.map { it.amount }
+        val nos = vouchers.map { it.no ?: "" }
+        val amounts = vouchers.map { it.amount }
+        val firstNo = vouchers.firstOrNull { !it.no.isNullOrBlank() }?.no
         val savedPaths = listOfNotNull(filePath, detailPath) + extraPaths
         val effectiveFrom = if (supportsItineraryDate(category)) dateFrom?.let { dayStart(it) } else null
         val effectiveTo = if (supportsItineraryDate(category)) dateTo?.let { dayStart(it) } else null
@@ -466,7 +488,7 @@ fun AddExpenseScreen(
             vendor = vendor.trim().ifEmpty { null },
             type = if (filePath == null) ExpenseType.manual else if (FileStore.isImagePath(filePath!!)) ExpenseType.paperInvoice else ExpenseType.pdfInvoice,
             filePaths = savedPaths, sourceFilePaths = emptyList(),
-            paymentNo = nos.firstOrNull(), paymentNos = nos, paymentAmounts = amounts,
+            paymentNo = firstNo, paymentNos = nos, paymentAmounts = amounts,
             dateFrom = effectiveFrom, dateTo = effectiveTo,
             fromStation = fromStation.trim().ifEmpty { null }, toStation = toStation.trim().ifEmpty { null },
             notes = notes.trim().ifEmpty { null }
@@ -527,10 +549,15 @@ fun AddExpenseScreen(
                 diffDeferred = null; diffDialog = null
                 when (action) {
                     "note" -> finishSave("支付凭证与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - voucherSum))}")
-                    "photo" -> {
+                    "pick" -> {
                         pendingDiffNote = "支付凭证与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - voucherSum))}"
-                        pendingCameraMode = "diff"
-                        launchCamera("diff")
+                        try {
+                            diffPicker.launch("image/*")
+                        } catch (e: Exception) {
+                            pendingDiffNote = null
+                            saving = false
+                            toast("无法打开相册：${e.message ?: e}")
+                        }
                     }
                     "ignore" -> finishSave(null)
                     else -> saving = false
@@ -923,7 +950,7 @@ fun AddExpenseScreen(
             title = { Text("支付凭证与发票金额不一致") },
             text = { Text("发票金额 ¥${fmtMoney(invoice)}，支付凭证合计 ¥${fmtMoney(vsum)}，差额 ¥${fmtMoney(diff)}。\n\n请选择处理方式：") },
             confirmButton = {
-                TextButton(onClick = { diffDeferred?.complete("photo") }) { Text("补拍票据") }
+                TextButton(onClick = { diffDeferred?.complete("pick") }) { Text("从相册选票据") }
             },
             dismissButton = {
                 Row {

@@ -405,10 +405,10 @@ fun computeUnreimbursedOverview(rows: List<Triple<String, String, Double>>, curr
 
 /** 在数据库最新记录基础上仅更新支付凭证字段（口径与保存时一致），避免覆盖后台已合并的 PDF 路径、开票日期等其它字段。 */
 fun applyPaymentVouchersToExpense(latest: Expense, vouchers: List<Pair<String?, Double?>>): Expense {
-    val withNo = vouchers.filter { !it.first.isNullOrEmpty() }
+    // 保留「无单号仅有金额」的凭证（空串占位），paymentNo 存第一条非空单号；展示/盖章时再过滤空占位
     return latest.copy(
-        paymentNo = withNo.firstOrNull()?.first,
-        paymentNos = withNo.map { it.first!! },
-        paymentAmounts = withNo.map { it.second }
+        paymentNo = vouchers.firstOrNull { !it.first.isNullOrBlank() }?.first,
+        paymentNos = vouchers.map { it.first ?: "" },
+        paymentAmounts = vouchers.map { it.second }
     )
 }
