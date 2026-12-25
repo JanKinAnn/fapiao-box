@@ -1,5 +1,10 @@
 package com.tyco.fapiao_box.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
@@ -72,6 +78,12 @@ fun MailInboxScreen(
     var mails by remember { mutableStateOf<List<Db.MailRow>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var syncing by remember { mutableStateOf(false) }
+    val refreshSpinTransition = rememberInfiniteTransition(label = "mailRefreshSpin")
+    val refreshSpinAngle by refreshSpinTransition.animateFloat(
+        initialValue = 0f, targetValue = 360f,
+        animationSpec = infiniteRepeatable(animation = tween(durationMillis = 900, easing = LinearEasing)),
+        label = "angle"
+    )
     val syncQueue = remember { MailSyncQueue() }
     var detailMail by remember { mutableStateOf<Db.MailRow?>(null) }
     var resetConfirm by remember { mutableStateOf(false) }
@@ -159,17 +171,13 @@ fun MailInboxScreen(
                 title = { Text("邮箱收件", fontWeight = FontWeight.W700) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
                 actions = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (syncing) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        }
-                        // 刷新入口始终保持可点击：同步中再次点击会合并排队一次补刷
-                        IconButton(onClick = { requestSync(manual = true, force = true) }) {
-                            Icon(
-                                Icons.Default.Refresh, "刷新同步",
-                                tint = if (syncing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    // 刷新入口始终保持可点击（同步中点击合并排队一次补刷）；同步时让刷新图标自身旋转，不额外加圆圈
+                    IconButton(onClick = { requestSync(manual = true, force = true) }) {
+                        Icon(
+                            Icons.Default.Refresh, "刷新同步",
+                            modifier = Modifier.rotate(if (syncing) refreshSpinAngle else 0f),
+                            tint = if (syncing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     IconButton(onClick = onAccount) {
                         Icon(Icons.Default.Person, contentDescription = "账号", tint = MaterialTheme.colorScheme.onSurfaceVariant)
