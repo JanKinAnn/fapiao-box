@@ -93,8 +93,7 @@ fun AddExpenseScreen(
     var diffDialog by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var diffDeferred by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
     var pendingDiffNote by remember { mutableStateOf<String?>(null) }
-    var pendingCameraMode by remember { mutableStateOf("invoice") } // invoice | voucher | detail
-    var pickerSheet by remember { mutableStateOf<String?>(null) } // invoice | voucher | detail
+    var pickerSheet by remember { mutableStateOf<String?>(null) } // invoice | detail
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
     var tempCameraFile by remember { mutableStateOf<File?>(null) }
     var pickDateInitial by remember { mutableStateOf(Date()) }
@@ -435,43 +434,19 @@ fun AddExpenseScreen(
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = tempCameraFile; tempCameraFile = null; tempCameraUri = null
-        val mode = pendingCameraMode
         if (!ok || file == null) {
-            pendingCameraMode = "invoice"
             file?.delete()
             return@rememberLauncherForActivityResult
         }
         val p = file.absolutePath
         scope.launch {
             try {
-                when (mode) {
-                    "voucher" -> {
-                        pendingCameraMode = "invoice"
-                        busy = true; busyText = "正在识别支付凭证…"
-                        try {
-                            val info: PaymentVoucherInfo = withContext(Dispatchers.IO) { app.ocr.recognizePaymentVoucher(p) }
-                            if (info.no == null && info.amount == null) toast("未识别到单号或金额，请手动添加")
-                            else {
-                                vouchers.add(Voucher(info.no, info.amount, info.date))
-                                if (info.no != null) toast("已识别${info.noLabel ?: "单号"}：${info.no}")
-                            }
-                        } catch (e: Exception) { toast("识别支付凭证失败：${e.message ?: e}") }
-                        finally { busy = false }
-                    }
-                    "detail" -> {
-                        pendingCameraMode = "invoice"
-                        importDetailAttachment(p)
-                    }
-                    else -> {
-                        pendingCameraMode = "invoice"
-                        importAndProcess(p)
-                    }
-                }
+                importAndProcess(p)
             } finally { file.delete() }
         }
     }
 
-    fun launchCamera(mode: String) {
+    fun launchCamera() {
         var f: File? = null
         try {
             val dir = File(activity.cacheDir, "camera").apply { mkdirs() }
@@ -479,11 +454,10 @@ fun AddExpenseScreen(
             val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", f)
             tempCameraUri = uri
             tempCameraFile = f
-            pendingCameraMode = mode
             cameraLauncher.launch(uri)
         } catch (e: Exception) {
             f?.delete()
-            tempCameraUri = null; tempCameraFile = null; pendingCameraMode = "invoice"
+            tempCameraUri = null; tempCameraFile = null
             saving = false // 防御性兜底：相机启动失败时释放保存状态，避免按钮一直显示「正在保存…」
             toast("无法打开相机：${e.message ?: e}")
         }
@@ -661,7 +635,7 @@ fun AddExpenseScreen(
                     ) { Text("导入纸质发票", fontSize = 13.sp) }
                 }
 
-                // 支付凭证：导入入口（拍照 / 图片相册）与手动添加单号
+                // 支付凭证：导入入口（图片相册）与手动添加单号
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
                     shape = MaterialTheme.shapes.medium,
@@ -672,7 +646,7 @@ fun AddExpenseScreen(
                         Spacer(Modifier.height(8.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = { if (!busy) pickerSheet = "voucher" },
+                                onClick = { if (!busy) voucherPicker.launch("image/*") },
                                 enabled = !busy,
                                 modifier = Modifier.weight(1f).height(40.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp)
@@ -686,7 +660,7 @@ fun AddExpenseScreen(
                     }
                 }
 
-                // 行程单 / 明细清单：导入入口（拍照 / 图片相册 / 多选 PDF）
+                // 行程单 / 明细清单：导入入口（多选 PDF / 图片相册）
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
                     shape = MaterialTheme.shapes.medium,
@@ -1009,42 +983,31 @@ fun AddExpenseScreen(
     }
 
     pickerSheet?.let { mode ->
-        val sheetTitle = when (mode) {
-            "invoice" -> "导入纸质发票"
-            "voucher" -> "添加支付凭证"
-            else -> "导入行程单 / 明细清单"
-        }
-        val cameraMode = when (mode) {
-            "invoice" -> "invoice"
-            "voucher" -> "voucher"
-            else -> "detail"
-        }
+        val sheetTitle = if (mode == "invoice") "导入纸质发票" else "导入行程单 / 明细清单"
         ModalBottomSheet(onDismissRequest = { pickerSheet = null }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
                 Text(sheetTitle, fontWeight = FontWeight.W700, fontSize = 17.sp)
                 Spacer(Modifier.height(14.dp))
-                OutlinedButton(
-                    onClick = { pickerSheet = null; launchCamera(cameraMode) },
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
-                ) { Text("拍照") }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        pickerSheet = null
-                        when (mode) {
-                            "invoice" -> imagePicker.launch("image/*")
-                            "voucher" -> voucherPicker.launch("image/*")
-                            else -> detailImagePicker.launch("image/*")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(46.dp)
-                ) { Text("从图片相册选择") }
                 if (mode == "detail") {
-                    Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { pickerSheet = null; detailPicker.launch(arrayOf("application/pdf")) },
                         modifier = Modifier.fillMaxWidth().height(46.dp)
                     ) { Text("选择 PDF 文件（可多选）") }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { pickerSheet = null; detailImagePicker.launch("image/*") },
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) { Text("从图片相册选择") }
+                } else {
+                    OutlinedButton(
+                        onClick = { pickerSheet = null; launchCamera() },
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) { Text("拍照") }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { pickerSheet = null; imagePicker.launch("image/*") },
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) { Text("从图片相册选择") }
                 }
                 Spacer(Modifier.height(4.dp))
                 TextButton(onClick = { pickerSheet = null }, modifier = Modifier.fillMaxWidth()) { Text("取消") }
