@@ -7,6 +7,7 @@ import com.tyco.fapiao_box.model.Expense
 import com.tyco.fapiao_box.model.ExpenseCategory
 import com.tyco.fapiao_box.model.Project
 import com.tyco.fapiao_box.model.ProjectType
+import com.tyco.fapiao_box.model.TripSummaryCalculator
 import com.tyco.fapiao_box.model.displayDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,7 +19,8 @@ import java.util.Locale
 /** 合并导出 PDF 的设置项。 */
 data class ExportSettings(
     val stampPaymentNo: Boolean = true,
-    val blankTicketPages: Boolean = true
+    val blankTicketPages: Boolean = true,
+    val businessSummary: Boolean = true
 )
 
 data class ExportOutcome(
@@ -35,7 +37,8 @@ fun loadExportSettings(context: Context): ExportSettings {
     val p = context.getSharedPreferences(EXPORT_PREFS, Context.MODE_PRIVATE)
     return ExportSettings(
         stampPaymentNo = p.getBoolean("stamp_payment_no", true),
-        blankTicketPages = p.getBoolean("blank_ticket_pages", true)
+        blankTicketPages = p.getBoolean("blank_ticket_pages", true),
+        businessSummary = p.getBoolean("business_summary", true)
     )
 }
 
@@ -43,6 +46,7 @@ fun saveExportSettings(context: Context, settings: ExportSettings) {
     context.getSharedPreferences(EXPORT_PREFS, Context.MODE_PRIVATE).edit()
         .putBoolean("stamp_payment_no", settings.stampPaymentNo)
         .putBoolean("blank_ticket_pages", settings.blankTicketPages)
+        .putBoolean("business_summary", settings.businessSummary)
         .apply()
 }
 
@@ -65,6 +69,7 @@ internal fun buildExportSignature(p: Project, list: List<Expense>, settings: Exp
         .append("type=").append(p.type.name).append('|')
         .append("stamp=").append(settings.stampPaymentNo).append('|')
         .append("blank=").append(settings.blankTicketPages).append('|')
+        .append("summary=").append(settings.businessSummary).append('|')
     for (e in list) {
         sb.append(e.category.name).append('\u0001').append(e.title).append('\u0001').append(e.amount)
             .append('\u0001').append(e.date.time).append('\u0001')
@@ -84,7 +89,7 @@ internal fun buildExportSignature(p: Project, list: List<Expense>, settings: Exp
             } catch (_: Exception) { sb.append(f).append("=missing\n") }
         }
     }
-    sb.append("generator=6")
+    sb.append("generator=7")
     return "native-v2:" + md.digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
@@ -101,15 +106,13 @@ suspend fun exportProjectPdf(
     val list = app.db.listExpenses(projectId)
     val items = mutableListOf<PdfMergeItem>()
     val blankPages = mutableListOf<BlankTicketPage>()
-    var total = 0.0
     var totalAttachments = 0
 
     for ((index, e) in list.withIndex()) {
         val pairs = PdfService.paymentVoucherPairs(e)
         val nos = pairs.map { it.first }
         if (e.category == ExpenseCategory.allowance) {
-            // 差旅补助只属于出差项目；日常项目即使有历史残留也不导出
-            if (p.type == ProjectType.business) total += e.amount
+            // 差旅补助只属于出差项目（金额通过 effectiveTotal 与统计页统一计入）；日常项目即使有历史残留也不导出
             continue
         }
         if (e.filePaths.isNotEmpty()) {
@@ -126,7 +129,6 @@ suspend fun exportProjectPdf(
                 stampMode = PdfService.stampModeForExpense(e.category, nos),
                 order = index
             ))
-            total += e.amount
             totalAttachments += e.filePaths.size
         } else if (settings.blankTicketPages) {
             // 无发票附件（含仅有支付单号）统一生成横版空白贴票页；支付单号按盖印设置打印在贴票页上
@@ -144,11 +146,19 @@ suspend fun exportProjectPdf(
                 paymentAmounts = blankAmounts,
                 order = index
             ))
-            total += e.amount
             totalAttachments += 1
         }
     }
-    if (items.isEmpty() && blankPages.isEmpty()) return@withContext null
+    val summary = if (p.type == ProjectType.business && settings.businessSummary) {
+        TripSummaryCalculator.computeTripSummary(
+            p, list,
+            pdfInvoicePages = { path -> app.pdf.pdfInvoicePageCount(path) },
+            isImage = { path -> FileStore.isImagePath(path) },
+            isMerged = { path -> FileStore.isMergedInvoicePath(path) }
+        )
+    } else null
+    if (items.isEmpty() && blankPages.isEmpty() && summary == null) return@withContext null
+    val effectiveTotal = TripSummaryCalculator.totalAmountOfExpenses(list, p.type)
 
     val signature = buildExportSignature(p, list, settings)
     val cached = app.fs.readExportCache(projectId)
@@ -161,7 +171,7 @@ suspend fun exportProjectPdf(
     val dateStr = SimpleDateFormat("yyyyMMdd", Locale.US).format(p.startDate)
     val name = "${safeTitle}_发票汇总_$dateStr.pdf"
     val path = File(dir, name).absolutePath
-    app.pdf.mergeToPdf(items, path, blankPages)
+    app.pdf.mergeToPdf(items, path, blankPages, summary)
     // 只保留最新一份：清理同目录旧文件，以及改名/旧版遗留在 exports 根目录的旧导出
     dir.listFiles()?.forEach { f -> if (f.isFile && f.absolutePath != path) f.delete() }
     if (cached != null && cached.path != path) {
@@ -170,7 +180,7 @@ suspend fun exportProjectPdf(
     }
     app.fs.writeExportCache(
         projectId,
-        FileStore.ExportCacheEntry(signature, path, name, totalAttachments, total)
+        FileStore.ExportCacheEntry(signature, path, name, totalAttachments, effectiveTotal)
     )
-    ExportOutcome(path, name, totalAttachments, total, p.title)
+    ExportOutcome(path, name, totalAttachments, effectiveTotal, p.title)
 }

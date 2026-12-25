@@ -16,6 +16,8 @@ import com.tyco.fapiao_box.data.FileStore
 import com.tyco.fapiao_box.model.Expense
 import com.tyco.fapiao_box.model.ExpenseCategory
 import com.tyco.fapiao_box.model.ExpenseType
+import com.tyco.fapiao_box.model.TripSummaryCalculator
+import com.tyco.fapiao_box.model.TripSummaryData
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.File
@@ -174,11 +176,17 @@ class PdfService(private val context: Context) {
 
     /** 合并 PDF + 照片为可直接打印的 A4 汇总（对应 Flutter _addItemAsA4 / mergeToPdf）。 */
     @Synchronized
-    fun mergeToPdf(items: List<PdfMergeItem>, outPath: String, blankPages: List<BlankTicketPage> = emptyList()) {
-        require(items.isNotEmpty() || blankPages.isNotEmpty()) { "没有可合并的文件" }
+    fun mergeToPdf(
+        items: List<PdfMergeItem>,
+        outPath: String,
+        blankPages: List<BlankTicketPage> = emptyList(),
+        summaryPage: TripSummaryData? = null
+    ) {
+        require(items.isNotEmpty() || blankPages.isNotEmpty() || summaryPage != null) { "没有可合并的文件" }
         val doc = PdfDocument()
         try {
             pageCounter = 0
+            if (summaryPage != null) addTripSummaryPage(doc, summaryPage, ++pageCounter)
             val steps = orderedMergeSteps(items, blankPages)
             for ((item, blank) in steps) {
                 if (item != null) addItemAsA4(doc, item) else if (blank != null) addBlankTicketPage(doc, blank)
@@ -301,6 +309,146 @@ class PdfService(private val context: Context) {
         val t = text.replace(" ", "").replace("\u00a0", "")
         if (InvoiceParser.looksLikeDetailSheet(t)) return false
         return Regex("""发票号码|价税合计|开票日期|电子客票|电子发票|发票""").containsMatchIn(t)
+    }
+
+    /** 统计 PDF 中被识别为发票页的页数（不含行程单/明细清单页）；供出差统计页按发票计数使用。 */
+    internal fun pdfInvoicePageCount(pdfPath: String): Int {
+        if (FileStore.isImagePath(pdfPath) || FileStore.isMergedInvoicePath(pdfPath)) return 1
+        return try {
+            pageTexts(pdfPath).count { isInvoicePage(it) }
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun formatSummaryMoney(v: Double): String = String.format(java.util.Locale.US, "%,.2f", v)
+
+    private fun fitSummaryText(text: String, paint: Paint, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        var lo = 0
+        var hi = text.length
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            if (paint.measureText(text.take(mid) + "…") <= maxWidth) lo = mid else hi = mid - 1
+        }
+        return text.take(lo) + "…"
+    }
+
+    /** 在横置 A4（842×595）白纸上绘制出差报销统计封面页（矢量绘制，适合黑白打印）。 */
+    private fun addTripSummaryPage(result: PdfDocument, data: TripSummaryData, pageNum: Int) {
+        val page = result.startPage(PdfDocument.PageInfo.Builder(842, 595, pageNum).create())
+        val canvas: Canvas = page.canvas
+        canvas.drawColor(Color.WHITE)
+
+        val ink = 0xFF1A1C1E.toInt()
+        val muted = 0xFF5A6068.toInt()
+        val fontRegular = Typeface.create("sans-serif", Typeface.NORMAL)
+        val fontMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+        fun textPaint(size: Float, bold: Boolean = false, color: Int = ink): Paint =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = size
+                typeface = if (bold) fontMedium else fontRegular
+                isFakeBoldText = bold
+                this.color = color
+            }
+
+        fun drawCell(text: String, centerX: Float, baseline: Float, paint: Paint, align: Paint.Align, maxW: Float) {
+            paint.textAlign = align
+            val s = fitSummaryText(text, paint, maxW)
+            canvas.drawText(s, centerX, baseline, paint)
+        }
+
+        // 标题与副标题
+        drawCell("差 旅 费 报 销 统 计 表", 421f, 54f, textPaint(20f, true), Paint.Align.CENTER, 720f)
+        drawCell("项目：${data.projectTitle}", 40f, 82f, textPaint(11.5f, false, muted), Paint.Align.LEFT, 420f)
+        drawCell("出差日期：${data.dateRangeText}", 802f, 82f, textPaint(11.5f, false, muted), Paint.Align.RIGHT, 380f)
+
+        // 表格几何
+        val marginX = 40f
+        val tableRight = 802f
+        val colW = floatArrayOf(272f, 112f, 108f, 130f, 140f)
+        val colX = FloatArray(colW.size + 1)
+        colX[0] = marginX
+        for (i in colW.indices) colX[i + 1] = colX[i] + colW[i]
+        val headerTop = 98f
+        val headerH = 34f
+        val rowH = 30f
+        val dataBottom = headerTop + headerH + data.rows.size * rowH
+        val totalH = 36f
+        val tableBottom = dataBottom + totalH
+
+        // 表头与合计行浅灰底（黑白打印亦清晰）
+        val bgHeader = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF1F3F5.toInt() }
+        val bgTotal = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF8F9FA.toInt() }
+        canvas.drawRect(marginX, headerTop, tableRight, headerTop + headerH, bgHeader)
+        canvas.drawRect(marginX, dataBottom, tableRight, tableBottom, bgTotal)
+
+        val headerLabels = listOf("统计项目", "票据张数", "出差天数", "补助申领天数", "金额（元）")
+        val hp = textPaint(12f, true)
+        for (i in headerLabels.indices) {
+            when (i) {
+                0 -> drawCell(headerLabels[i], colX[0] + 12f, headerTop + 22f, hp, Paint.Align.LEFT, colW[0] - 24f)
+                4 -> drawCell(headerLabels[i], colX[5] - 14f, headerTop + 22f, hp, Paint.Align.RIGHT, colW[4] - 24f)
+                else -> drawCell(headerLabels[i], (colX[i] + colX[i + 1]) / 2f, headerTop + 22f, hp, Paint.Align.CENTER, colW[i] - 8f)
+            }
+        }
+
+        for ((idx, row) in data.rows.withIndex()) {
+            val baseline = headerTop + headerH + idx * rowH + 20f
+            val p = textPaint(12f)
+            val amountText = "¥" + formatSummaryMoney(row.amount)
+            val values = listOf(
+                row.label,
+                row.ticketCount?.let { "$it 张" } ?: "—",
+                row.tripDays?.let { "$it 天" } ?: "—",
+                row.claimDays?.let { "$it 天" } ?: "—",
+                amountText
+            )
+            for (i in values.indices) {
+                when (i) {
+                    0 -> drawCell(values[i], colX[0] + 12f, baseline, p, Paint.Align.LEFT, colW[0] - 24f)
+                    4 -> drawCell(values[i], colX[5] - 14f, baseline, p, Paint.Align.RIGHT, colW[4] - 24f)
+                    else -> drawCell(values[i], (colX[i] + colX[i + 1]) / 2f, baseline, p, Paint.Align.CENTER, colW[i] - 8f)
+                }
+            }
+        }
+
+        val tp = textPaint(13f, true)
+        val totalBaseline = dataBottom + 23f
+        drawCell("共报销合计", colX[0] + 12f, totalBaseline, tp, Paint.Align.LEFT, colW[0] - 24f)
+        drawCell("共 ${data.totalTicketCount} 张", (colX[1] + colX[2]) / 2f, totalBaseline, textPaint(12f, true), Paint.Align.CENTER, colW[1] - 8f)
+        drawCell("—", (colX[2] + colX[3]) / 2f, totalBaseline, tp, Paint.Align.CENTER, colW[2] - 8f)
+        drawCell("—", (colX[3] + colX[4]) / 2f, totalBaseline, tp, Paint.Align.CENTER, colW[3] - 8f)
+        drawCell("¥" + formatSummaryMoney(data.totalAmount), colX[5] - 14f, totalBaseline, textPaint(14f, true), Paint.Align.RIGHT, colW[4] - 24f)
+
+        // 网格线
+        val gridPaint = Paint().apply { color = 0xFFCCCCCC.toInt(); strokeWidth = 0.6f; style = Paint.Style.STROKE }
+        val strongPaint = Paint().apply { color = 0xFF333333.toInt(); strokeWidth = 1.2f; style = Paint.Style.STROKE }
+        for (i in 1..colX.lastIndex - 1) canvas.drawLine(colX[i], headerTop, colX[i], tableBottom, gridPaint)
+        for (r in 1..data.rows.size - 1) {
+            val y = headerTop + headerH + r * rowH
+            canvas.drawLine(marginX, y, tableRight, y, gridPaint)
+        }
+        canvas.drawLine(marginX, headerTop + headerH, tableRight, headerTop + headerH, strongPaint)
+        canvas.drawLine(marginX, dataBottom, tableRight, dataBottom, strongPaint)
+        canvas.drawRect(marginX, headerTop, tableRight, tableBottom, strongPaint)
+
+        // 大写金额与说明
+        drawCell(
+            "合计人民币（大写）：${TripSummaryCalculator.toChineseCapitalAmount(data.totalAmount)}",
+            marginX, 440f, textPaint(12.5f, true), Paint.Align.LEFT, 762f
+        )
+        drawCell(
+            "注：1. 票据张数仅统计发票，不含行程单/明细清单；无发票的费用项目按 1 张计。「其他票据」含打车、快递物流及其他类别。",
+            marginX, 466f, textPaint(9.5f, false, muted), Paint.Align.LEFT, 762f
+        )
+        val note2 = data.allowanceDailyAmount?.let {
+            "2. 差旅补助按每日 ¥" + String.format(java.util.Locale.US, "%.2f", it) + " 及已保存的补助规则计列，与票据金额合并为本项目共报销总额。"
+        } ?: "2. 本项目未保存差旅补助设置，差旅补助金额按 ¥0.00 计；如需申领请先在项目详情中保存差旅补助。"
+        drawCell(note2, marginX, 484f, textPaint(9.5f, false, muted), Paint.Align.LEFT, 762f)
+
+        result.finishPage(page)
     }
 
     private data class Stamp(val text: String, val width: Float, val height: Float)

@@ -34,7 +34,22 @@ object InvoiceParser {
         return if (s.isEmpty()) t else s
     }
 
+    private val refundFeeKeywords = listOf(
+        "退票服务费", "退票服务", "退票手续费", "退票费", "订票退票服务费", "订票服务费", "订票服务",
+        "订票手续费", "订票费", "订退票"
+    )
+    private val luggageKeywords = listOf(
+        "行李托运费", "行李托运", "托运行李", "行李费", "逾重行李", "超重行李"
+    )
+
+    private fun refundFeeCategory(text: String): ExpenseCategory? = when {
+        luggageKeywords.any { text.contains(it) } -> ExpenseCategory.luggage
+        refundFeeKeywords.any { text.contains(it) } -> ExpenseCategory.refundFee
+        else -> null
+    }
+
     private fun categoryHint(text: String): ExpenseCategory {
+        refundFeeCategory(text)?.let { return it }
         if (listOf("滴滴", "出租", "网约", "通行费", "高速", "国道").any { text.contains(it) }) return ExpenseCategory.taxi
         if (listOf("顺丰", "快递", "物流", "邮寄", "货运", "货拉拉", "啦啦", "快件", "包裹").any { text.contains(it) }) return ExpenseCategory.courier
         if (listOf("航空运输", "航空电子客票", "民航", "航班", "机票", "航空").any { text.contains(it) }) return ExpenseCategory.flight
@@ -580,6 +595,8 @@ object InvoiceParser {
             }
             category = ExpenseCategory.taxi
         }
+        // 非明细清单中命中「行李托运 / 订退票服务费」时优先归为对应新类别，避免被航空/铁路/快递关键词覆盖
+        if (!isDetail) refundFeeCategory(text)?.let { category = it }
 
         var expenseDate: Date? = invoiceDate
         if (isTrain && rideDate != null) expenseDate = rideDate
