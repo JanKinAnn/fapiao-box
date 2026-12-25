@@ -2,8 +2,6 @@ package com.tyco.fapiao_box.model
 
 import java.text.SimpleDateFormat
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToLong
 
 data class TripSummaryRow(
     val label: String,
@@ -13,11 +11,18 @@ data class TripSummaryRow(
     val amount: Double
 )
 
+/** 统计页「其他票据」明细：费用事项名称与金额（用于备注说明）。 */
+data class TripSummaryOtherItem(
+    val title: String,
+    val amount: Double
+)
+
 data class TripSummaryData(
     val projectTitle: String,
     val dateRangeText: String,
     val allowanceDailyAmount: Double?,
     val allowanceConfigured: Boolean,
+    val otherItems: List<TripSummaryOtherItem>,
     val rows: List<TripSummaryRow>,
     val totalTicketCount: Int,
     val totalAmount: Double
@@ -92,7 +97,11 @@ object TripSummaryCalculator {
             ExpenseCategory.refundFee, ExpenseCategory.luggage, ExpenseCategory.food,
             ExpenseCategory.allowance
         )
-        val otherRow = row("其他票据", ExpenseCategory.values().toSet() - explicit)
+        val otherCategories = ExpenseCategory.values().toSet() - explicit
+        val otherRow = row("其他票据", otherCategories)
+        val otherItems = nonAllowance
+            .filter { otherCategories.contains(it.category) }
+            .map { TripSummaryOtherItem(title = it.title.ifBlank { it.category.label }, amount = round2(it.amount)) }
 
         val allowanceRow = TripSummaryRow(
             label = "差旅补助",
@@ -116,6 +125,7 @@ object TripSummaryCalculator {
             dateRangeText = dateRangeText,
             allowanceDailyAmount = if (allowanceExpense != null) allowanceResult.config.dailyAmount else null,
             allowanceConfigured = allowanceExpense != null,
+            otherItems = otherItems,
             rows = rows,
             totalTicketCount = totalTicketCount,
             totalAmount = totalAmount
@@ -130,71 +140,23 @@ object TripSummaryCalculator {
         return round2(nonAllowance + allowance)
     }
 
-    private val CN_DIGITS = charArrayOf('零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖')
-    private val CN_SMALL_UNITS = arrayOf("", "拾", "佰", "仟")
-    private val CN_BIG_UNITS = arrayOf("", "万", "亿", "万亿")
-
-    private fun sectionToCn(sec: Long): String {
-        var s = sec
-        var out = ""
-        var zeroPending = false
-        var pos = 0
-        while (s > 0) {
-            val d = (s % 10).toInt()
-            if (d == 0) {
-                if (out.isNotEmpty()) zeroPending = true
-            } else {
-                if (zeroPending) {
-                    out = "零" + out
-                    zeroPending = false
-                }
-                out = CN_DIGITS[d].toString() + CN_SMALL_UNITS[pos] + out
+    /**
+     * 统计页底部「备注」文案：说明「其他票据」包含的费用事项（名称与金额）以及已设置的每天差旅补助金额。
+     * 既没有其他票据、也没有保存差旅补助设置时返回 null，页面不显示备注。
+     */
+    fun summaryRemark(data: TripSummaryData): String? {
+        val parts = mutableListOf<String>()
+        if (data.otherItems.isNotEmpty()) {
+            val items = data.otherItems.joinToString("、") {
+                "${it.title} ¥${String.format(Locale.US, "%,.2f", it.amount)}"
             }
-            s /= 10
-            pos++
+            parts += "其他票据含：$items"
         }
-        return out
-    }
-
-    /** 人民币金额转中文大写（精确到分），如 6935.20 -> 陆仟玖佰叁拾伍元贰角整 */
-    fun toChineseCapitalAmount(amount: Double): String {
-        if (!amount.isFinite() || amount == 0.0) return "零元整"
-        val sign = if (amount < 0) "负" else ""
-        val totalFen = kotlin.math.round(abs(amount) * 100.0).toLong()
-        if (totalFen == 0L) return "零元整"
-        val jiaoFen = (totalFen % 100).toInt()
-        var intPart = totalFen / 100
-
-        val sections = mutableListOf<Long>()
-        while (intPart > 0) {
-            sections.add(intPart % 10000)
-            intPart /= 10000
+        val daily = data.allowanceDailyAmount
+        if (data.allowanceConfigured && daily != null) {
+            parts += "差旅补助每天 ¥${String.format(Locale.US, "%,.2f", daily)}"
         }
-        val sb = StringBuilder()
-        var pendingZero = false
-        for (i in sections.indices.reversed()) {
-            val sec = sections[i]
-            if (sec == 0L) {
-                if (sb.isNotEmpty()) pendingZero = true
-                continue
-            }
-            if (sb.isNotEmpty() && (pendingZero || sec < 1000)) sb.append('零')
-            sb.append(sectionToCn(sec)).append(CN_BIG_UNITS.getOrElse(i) { "" })
-            pendingZero = false
-        }
-        sb.append('元')
-        val jiao = jiaoFen / 10
-        val fen = jiaoFen % 10
-        if (jiao == 0 && fen == 0) {
-            sb.append('整')
-        } else {
-            if (jiao > 0) {
-                sb.append(CN_DIGITS[jiao]).append('角')
-            } else if (totalFen / 100 > 0 && fen > 0) {
-                sb.append('零')
-            }
-            if (fen > 0) sb.append(CN_DIGITS[fen]).append('分') else sb.append('整')
-        }
-        return sign + sb.toString()
+        if (parts.isEmpty()) return null
+        return "备注：" + parts.joinToString("；") + "。"
     }
 }

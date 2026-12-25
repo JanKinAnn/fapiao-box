@@ -334,6 +334,30 @@ class PdfService(private val context: Context) {
         return text.take(lo) + "…"
     }
 
+    /** 按可用宽度将说明/备注拆成多行，优先在顿号、分号、逗号或空格后换行，避免拆断金额。 */
+    private fun wrapSummaryText(text: String, paint: Paint, maxWidth: Float): List<String> {
+        val lines = mutableListOf<String>()
+        var rest = text.trim()
+        while (rest.isNotEmpty()) {
+            if (paint.measureText(rest) <= maxWidth) {
+                lines.add(rest)
+                break
+            }
+            var lo = 1
+            var hi = rest.length
+            while (lo < hi) {
+                val mid = (lo + hi + 1) / 2
+                if (paint.measureText(rest.take(mid)) <= maxWidth) lo = mid else hi = mid - 1
+            }
+            var cut = lo
+            val breakAt = rest.lastIndexOfAny(charArrayOf('、', '；', '，', ' ', '：'), lo - 1)
+            if (breakAt >= lo / 2) cut = breakAt + 1
+            lines.add(rest.take(cut).trimEnd())
+            rest = rest.drop(cut).trimStart()
+        }
+        return lines
+    }
+
     /** 在横置 A4（842×595）白纸上绘制出差报销统计封面页（矢量绘制，适合黑白打印）。 */
     private fun addTripSummaryPage(result: PdfDocument, data: TripSummaryData, pageNum: Int) {
         val page = result.startPage(PdfDocument.PageInfo.Builder(842, 595, pageNum).create())
@@ -434,21 +458,23 @@ class PdfService(private val context: Context) {
         canvas.drawLine(marginX, dataBottom, tableRight, dataBottom, strongPaint)
         canvas.drawRect(marginX, headerTop, tableRight, tableBottom, strongPaint)
 
-        // 大写金额与说明（纵坐标随表格底部动态计算，确保九行表格不重叠，始终单页）
-        val capitalBaseline = tableBottom + 24f
+        // 说明与备注（纵坐标随表格底部动态计算，确保九行表格不重叠，始终单页）
+        val noteBaseline = tableBottom + 23f
+        val notePaint = textPaint(9.5f, false, muted)
         drawCell(
-            "合计人民币（大写）：${TripSummaryCalculator.toChineseCapitalAmount(data.totalAmount)}",
-            marginX, capitalBaseline, textPaint(12.5f, true), Paint.Align.LEFT, 762f
+            "注：票据张数仅统计发票，不含行程单/明细清单；无发票的费用项目按 1 张计。",
+            marginX, noteBaseline, notePaint, Paint.Align.LEFT, 762f
         )
-        val note1Baseline = capitalBaseline + 23f
-        drawCell(
-            "注：1. 票据张数仅统计发票，不含行程单/明细清单；无发票的费用项目按 1 张计。「其他票据」含快递物流及其他类别。",
-            marginX, note1Baseline, textPaint(9.5f, false, muted), Paint.Align.LEFT, 762f
-        )
-        val note2 = data.allowanceDailyAmount?.let {
-            "2. 差旅补助按每日 ¥" + String.format(java.util.Locale.US, "%.2f", it) + " 及已保存的补助规则计列，与票据金额合并为本项目共报销总额。"
-        } ?: "2. 本项目未保存差旅补助设置，差旅补助金额按 ¥0.00 计；如需申领请先在项目详情中保存差旅补助。"
-        drawCell(note2, marginX, note1Baseline + 17f, textPaint(9.5f, false, muted), Paint.Align.LEFT, 762f)
+        // 备注：说明其他票据包含的费用事项及每天差旅补助金额；两者都没有时不显示
+        val remark = TripSummaryCalculator.summaryRemark(data)
+        if (remark != null) {
+            var baseline = noteBaseline + 17f
+            for (line in wrapSummaryText(remark, notePaint, 762f)) {
+                if (baseline > 578f) break
+                drawCell(line, marginX, baseline, notePaint, Paint.Align.LEFT, 762f)
+                baseline += 15f
+            }
+        }
 
         result.finishPage(page)
     }
