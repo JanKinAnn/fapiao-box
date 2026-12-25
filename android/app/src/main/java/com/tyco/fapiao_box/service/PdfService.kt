@@ -434,19 +434,21 @@ class PdfService(private val context: Context) {
         canvas.drawLine(marginX, dataBottom, tableRight, dataBottom, strongPaint)
         canvas.drawRect(marginX, headerTop, tableRight, tableBottom, strongPaint)
 
-        // 大写金额与说明
+        // 大写金额与说明（纵坐标随表格底部动态计算，确保九行表格不重叠，始终单页）
+        val capitalBaseline = tableBottom + 24f
         drawCell(
             "合计人民币（大写）：${TripSummaryCalculator.toChineseCapitalAmount(data.totalAmount)}",
-            marginX, 440f, textPaint(12.5f, true), Paint.Align.LEFT, 762f
+            marginX, capitalBaseline, textPaint(12.5f, true), Paint.Align.LEFT, 762f
         )
+        val note1Baseline = capitalBaseline + 23f
         drawCell(
-            "注：1. 票据张数仅统计发票，不含行程单/明细清单；无发票的费用项目按 1 张计。「其他票据」含打车、快递物流及其他类别。",
-            marginX, 466f, textPaint(9.5f, false, muted), Paint.Align.LEFT, 762f
+            "注：1. 票据张数仅统计发票，不含行程单/明细清单；无发票的费用项目按 1 张计。「其他票据」含快递物流及其他类别。",
+            marginX, note1Baseline, textPaint(9.5f, false, muted), Paint.Align.LEFT, 762f
         )
         val note2 = data.allowanceDailyAmount?.let {
             "2. 差旅补助按每日 ¥" + String.format(java.util.Locale.US, "%.2f", it) + " 及已保存的补助规则计列，与票据金额合并为本项目共报销总额。"
         } ?: "2. 本项目未保存差旅补助设置，差旅补助金额按 ¥0.00 计；如需申领请先在项目详情中保存差旅补助。"
-        drawCell(note2, marginX, 484f, textPaint(9.5f, false, muted), Paint.Align.LEFT, 762f)
+        drawCell(note2, marginX, note1Baseline + 17f, textPaint(9.5f, false, muted), Paint.Align.LEFT, 762f)
 
         result.finishPage(page)
     }

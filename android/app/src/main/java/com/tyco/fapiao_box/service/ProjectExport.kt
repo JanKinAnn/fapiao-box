@@ -89,7 +89,7 @@ internal fun buildExportSignature(p: Project, list: List<Expense>, settings: Exp
             } catch (_: Exception) { sb.append(f).append("=missing\n") }
         }
     }
-    sb.append("generator=7")
+    sb.append("generator=8")
     return "native-v2:" + md.digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
 }
 

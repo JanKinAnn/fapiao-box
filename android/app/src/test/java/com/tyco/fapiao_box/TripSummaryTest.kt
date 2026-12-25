@@ -175,24 +175,30 @@ class TripSummaryTest {
         // 未设置差旅补助：出差天数按行程来源计算，申领 0 天、金额 0，不计入补助合计
         val mockPdfPages: (String) -> Int = { if (it.contains("detail")) 0 else 1 }
         val noAllowance = TripSummaryCalculator.computeTripSummary(project, list, mockPdfPages, fakeIsImage)!!
-        assertEquals(8, noAllowance.rows.size)
-        assertEquals(listOf("机票票据", "车票票据", "住宿票票据", "订退票费票据", "行李托运费票据", "餐饮费票据", "差旅补助", "其他票据"),
+        assertEquals(9, noAllowance.rows.size)
+        assertEquals(listOf("机票票据", "车票票据", "打车票据", "住宿票票据", "订退票费票据", "行李托运费票据", "餐饮费票据", "其他票据", "差旅补助"),
             noAllowance.rows.map { it.label })
         assertEquals(2, noAllowance.rows[0].ticketCount)
         assertEquals(1800.0, noAllowance.rows[0].amount, 0.001)
         assertEquals(1, noAllowance.rows[1].ticketCount)
-        assertEquals(1, noAllowance.rows[2].ticketCount) // 住宿无附件按 1 张
-        assertEquals(1, noAllowance.rows[3].ticketCount)
-        assertEquals(60.0, noAllowance.rows[3].amount, 0.001)
+        // 打车票据单独成行，位于车票行下方，不再并入其他票据
+        assertEquals(1, noAllowance.rows[2].ticketCount)
+        assertEquals(80.0, noAllowance.rows[2].amount, 0.001)
+        assertEquals(1, noAllowance.rows[3].ticketCount) // 住宿无附件按 1 张
         assertEquals(1, noAllowance.rows[4].ticketCount)
+        assertEquals(60.0, noAllowance.rows[4].amount, 0.001)
         assertEquals(1, noAllowance.rows[5].ticketCount)
-        assertEquals(5, noAllowance.rows[6].tripDays) // 11-10 至 11-14
-        assertEquals(0, noAllowance.rows[6].claimDays)
-        assertEquals(0.0, noAllowance.rows[6].amount, 0.001)
-        assertEquals(3, noAllowance.rows[7].ticketCount) // 打车1 + 快递兜底1 + 其他兜底1
-        assertEquals(150.0, noAllowance.rows[7].amount, 0.001)
-        assertEquals(10, noAllowance.totalTicketCount) // 2+1+1+1+1+1+3
-        assertEquals(1800.0 + 300.0 + 600.0 + 60.0 + 120.0 + 240.0 + 150.0, noAllowance.totalAmount, 0.001)
+        assertEquals(1, noAllowance.rows[6].ticketCount)
+        // 其他票据仅含快递物流与其他类别（打车已单列）
+        assertEquals(2, noAllowance.rows[7].ticketCount) // 快递兜底1 + 其他兜底1
+        assertEquals(70.0, noAllowance.rows[7].amount, 0.001)
+        // 差旅补助位于最后一行（其他票据下方）
+        assertEquals(5, noAllowance.rows[8].tripDays) // 11-10 至 11-14
+        assertEquals(0, noAllowance.rows[8].claimDays)
+        assertEquals(0.0, noAllowance.rows[8].amount, 0.001)
+        assertNull(noAllowance.rows[8].ticketCount)
+        assertEquals(10, noAllowance.totalTicketCount) // 2+1+1+1+1+1+1+2
+        assertEquals(1800.0 + 300.0 + 80.0 + 600.0 + 60.0 + 120.0 + 240.0 + 70.0, noAllowance.totalAmount, 0.001)
         assertFalse(noAllowance.allowanceConfigured)
         assertEquals("2026-11-10 至 2026-11-14", noAllowance.dateRangeText)
 
@@ -206,9 +212,9 @@ class TripSummaryTest {
         val withAllowance = TripSummaryCalculator.computeTripSummary(project, list + savedAllowance, mockPdfPages, fakeIsImage)!!
         val expectedR = AllowanceCalculator.compute(list + savedAllowance, cfg)
         assertTrue(withAllowance.allowanceConfigured)
-        assertEquals(expectedR.totalTripDays, withAllowance.rows[6].tripDays)
-        assertEquals(expectedR.eligibleDays, withAllowance.rows[6].claimDays)
-        assertEquals(expectedR.amount, withAllowance.rows[6].amount, 0.001)
+        assertEquals(expectedR.totalTripDays, withAllowance.rows[8].tripDays)
+        assertEquals(expectedR.eligibleDays, withAllowance.rows[8].claimDays)
+        assertEquals(expectedR.amount, withAllowance.rows[8].amount, 0.001)
         assertEquals(noAllowance.totalTicketCount, withAllowance.totalTicketCount) // 补助不计张数
         assertEquals(noAllowance.totalAmount + expectedR.amount, withAllowance.totalAmount, 0.001)
         assertEquals(withAllowance.totalAmount, TripSummaryCalculator.totalAmountOfExpenses(list + savedAllowance, ProjectType.business), 0.001)
