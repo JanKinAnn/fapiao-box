@@ -30,6 +30,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -84,6 +86,8 @@ fun AddExpenseScreen(
     var saved by remember { mutableStateOf(false) }
     var dateTarget by remember { mutableStateOf<DateTarget?>(null) }
     var manualVoucherDialog by remember { mutableStateOf(false) }
+    var savedPromptExpense by remember { mutableStateOf<Expense?>(null) }
+    val promptSaveMutex = remember { Mutex() }
     var conflictText by remember { mutableStateOf<ParsedInvoice?>(null) }
     var conflictOcr by remember { mutableStateOf<ParsedInvoice?>(null) }
     var conflictDeferred by remember { mutableStateOf<CompletableDeferred<ParsedInvoice?>?>(null) }
@@ -302,6 +306,21 @@ fun AddExpenseScreen(
             scope.launch { attachDetailFrom(p).also { File(p).delete() } }
         }
     }
+    fun persistPromptVouchers(list: List<Voucher>) {
+        val base = savedPromptExpense ?: return
+        val withNo = list.filter { !it.no.isNullOrEmpty() }
+        val updated = base.copy(
+            paymentNo = withNo.firstOrNull()?.no,
+            paymentNos = withNo.map { it.no!! },
+            paymentAmounts = withNo.map { it.amount }
+        )
+        savedPromptExpense = updated
+        app.scope.launch {
+            promptSaveMutex.withLock {
+                try { app.db.updateExpense(updated) } catch (_: Exception) {}
+            }
+        }
+    }
     val voucherPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             val p = copyUriToCache(uri, extFromUri(uri)) ?: return@rememberLauncherForActivityResult
@@ -309,9 +328,11 @@ fun AddExpenseScreen(
                 busy = true; busyText = "正在识别支付凭证…"
                 try {
                     val info: PaymentVoucherInfo = withContext(Dispatchers.IO) { app.ocr.recognizePaymentVoucher(p) }
-                    if (info.no == null && info.amount == null) toast("未识别到单号或金额，请手动添加")
-                    else {
+                    if (info.no == null && info.amount == null) {
+                        if (savedPromptExpense != null) manualVoucherDialog = true else toast("未识别到单号或金额，请手动添加")
+                    } else {
                         vouchers.add(Voucher(info.no, info.amount, info.date))
+                        if (savedPromptExpense != null) persistPromptVouchers(vouchers.toList())
                         if (info.no != null) toast("已识别${info.noLabel ?: "单号"}：${info.no}")
                     }
                 } catch (e: Exception) { toast("识别支付凭证失败：${e.message ?: e}") }
@@ -414,36 +435,44 @@ fun AddExpenseScreen(
             fromStation = fromStation.trim().ifEmpty { null }, toStation = toStation.trim().ifEmpty { null },
             notes = notes.trim().ifEmpty { null }
         )
-        saved = true
         val keep = savedPaths.toSet()
         val owned = ownedPaths.toList()
         val prev = editing
         val inv = filePath; val det = detailPath
-        app.scope.launch {
-            try {
-                val eid: Long
-                val toSave = if (prev != null && expense.invoiceDate == null) {
-                    // 避免覆盖编辑期间后台补写成功的开票日期
-                    val latest = try { app.db.getExpense(prev.id!!)?.invoiceDate } catch (_: Exception) { null }
-                    if (latest != null) expense.copy(invoiceDate = latest) else expense
-                } else expense
-                if (prev == null) eid = app.db.insertExpense(toSave)
-                else { app.db.updateExpense(toSave); eid = prev.id!! }
-                if (prev != null) {
-                    for (old in (prev.filePaths + prev.sourceFilePaths).distinct()) if (old !in keep) app.fs.delete(old)
+        val promptVoucher = prev == null && (inv != null || initialFile != null)
+        saving = true
+        scope.launch {
+            val inserted = try {
+                withContext(Dispatchers.IO) {
+                    val eid: Long
+                    val toSave = if (prev != null && expense.invoiceDate == null) {
+                        // 避免覆盖编辑期间后台补写成功的开票日期
+                        val latest = try { app.db.getExpense(prev.id!!)?.invoiceDate } catch (_: Exception) { null }
+                        if (latest != null) expense.copy(invoiceDate = latest) else expense
+                    } else expense
+                    if (prev == null) eid = app.db.insertExpense(toSave)
+                    else { app.db.updateExpense(toSave); eid = prev.id!! }
+                    if (prev != null) {
+                        for (old in (prev.filePaths + prev.sourceFilePaths).distinct()) if (old !in keep) app.fs.delete(old)
+                    }
+                    for (orphan in owned) if (orphan !in keep) app.fs.delete(orphan)
+                    if (inv != null && det != null) {
+                        try {
+                            app.pdf.mergeInvoiceAndDetailInBackground(app.db, app.fs, eid, inv, det, app.fs.newMergedInvoicePath())
+                        } catch (_: Exception) {}
+                    }
+                    toSave.copy(id = eid)
                 }
-                for (orphan in owned) if (orphan !in keep) app.fs.delete(orphan)
-                if (inv != null && det != null) {
-                    try {
-                        app.pdf.mergeInvoiceAndDetailInBackground(app.db, app.fs, eid, inv, det, app.fs.newMergedInvoicePath())
-                    } catch (_: Exception) {}
-                }
-            } catch (e: Exception) {
-                for (op in owned) app.fs.delete(op)
+            } catch (e: Exception) { null }
+            saving = false
+            if (inserted == null) {
+                toast("保存失败，请重试")
+            } else {
+                saved = true
+                if (promptVoucher) savedPromptExpense = inserted
+                else { scope.launch { snackbar.showSnackbar("已保存") }; onDone() }
             }
         }
-        scope.launch { snackbar.showSnackbar("已保存") }
-        onDone()
     }
 
     var handleSave: () -> Unit = {}
@@ -508,7 +537,7 @@ fun AddExpenseScreen(
     }
 
     BackHandler {
-        if (!busy) {
+        if (!busy && !saving) {
             if (!saved) for (p in ownedPaths) app.fs.delete(p)
             onBack()
         }
@@ -519,7 +548,7 @@ fun AddExpenseScreen(
         topBar = {
             TopAppBar(
                 title = { Text(if (editing == null) "添加费用" else "编辑费用", fontWeight = FontWeight.W700) },
-                navigationIcon = { IconButton(onClick = { if (!saved) { for (p in ownedPaths) app.fs.delete(p) }; onBack() }) { Icon(Icons.Default.ArrowBack, "返回") } }
+                navigationIcon = { IconButton(onClick = { if (!busy && !saving) { if (!saved) { for (p in ownedPaths) app.fs.delete(p) }; onBack() } }) { Icon(Icons.Default.ArrowBack, "返回") } }
             )
         },
         bottomBar = {
@@ -751,7 +780,10 @@ fun AddExpenseScreen(
             confirmButton = {
                 TextButton(onClick = {
                     val n = no.trim(); val a = vAmt.trim().toDoubleOrNull()
-                    if (n.isNotEmpty() || a != null) vouchers.add(Voucher(n.ifEmpty { null }, a, vDate))
+                    if (n.isNotEmpty() || a != null) {
+                        vouchers.add(Voucher(n.ifEmpty { null }, a, vDate))
+                        if (savedPromptExpense != null) persistPromptVouchers(vouchers.toList())
+                    }
                     manualVoucherDialog = false
                 }) { Text("添加") }
             },
@@ -764,6 +796,55 @@ fun AddExpenseScreen(
                 onConfirm = { vDate = it; pickVDate = false }
             )
         }
+    }
+
+    if (savedPromptExpense != null) {
+        BackHandler {
+            savedPromptExpense = null
+            onDone()
+        }
+    }
+    savedPromptExpense?.let { base ->
+        AlertDialog(
+            onDismissRequest = { savedPromptExpense = null; onDone() },
+            title = { Text("发票已保存", fontWeight = FontWeight.W700) },
+            text = {
+                Column {
+                    Text("可继续导入支付凭证截图或输入支付单号，方便报销核对。", fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text("发票金额：¥${fmtMoney(base.amount)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (vouchers.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("已添加 ${vouchers.size} 条支付凭证", fontSize = 13.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.primary)
+                        val vsum = vouchers.sumOf { it.amount ?: 0.0 }
+                        if (vsum > 0) {
+                            val diff = kotlin.math.abs(base.amount - vsum)
+                            Text(
+                                "凭证合计 ¥${fmtMoney(vsum)}" + if (diff >= 0.01) "（与发票差额 ¥${fmtMoney(diff)}）" else "",
+                                fontSize = 12.sp,
+                                color = if (diff >= 0.01) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { if (!busy) voucherPicker.launch("image/*") },
+                        enabled = !busy, modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (busy) "正在识别凭证…" else "导入支付凭证截图") }
+                    OutlinedButton(
+                        onClick = { manualVoucherDialog = true },
+                        enabled = !busy, modifier = Modifier.fillMaxWidth()
+                    ) { Text("输入支付单号") }
+                    TextButton(
+                        onClick = { savedPromptExpense = null; onDone() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("完成") }
+                }
+            }
+        )
     }
 
     val ct = conflictText; val co = conflictOcr

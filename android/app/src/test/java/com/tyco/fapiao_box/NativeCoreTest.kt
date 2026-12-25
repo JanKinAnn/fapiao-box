@@ -591,4 +591,15 @@ G1234
         val ctrl = MailService.sanitizeOriginalName("a\u0000b\nc.pdf", ".pdf")
         assertEquals(true, ctrl.contains("_b_c.pdf"))
     }
+
+    @Test
+    fun shouldAutoSyncMailRespectsFiveMinuteInterval() {
+        val interval = MailService.AUTO_SYNC_INTERVAL_MS
+        assertEquals(5 * 60 * 1000L, interval)
+        assertTrue(MailService.shouldAutoSyncMail(0L, 1000L))
+        val last = 1_700_000_000_000L
+        assertFalse(MailService.shouldAutoSyncMail(last, last + interval - 1))
+        assertTrue(MailService.shouldAutoSyncMail(last, last + interval))
+        assertTrue(MailService.shouldAutoSyncMail(last, last + 30 * 60 * 1000L))
+    }
 }

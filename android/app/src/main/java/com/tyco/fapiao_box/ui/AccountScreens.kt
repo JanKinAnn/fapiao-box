@@ -9,6 +9,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
@@ -16,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
@@ -27,6 +30,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -201,17 +205,18 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
                 Button(onClick = onLogin, modifier = Modifier.fillMaxWidth()) { Text("去登录 / 注册") }
                 return@Column
             }
-            SummaryHeaderCard(
-                header = "账号与权益",
-                amount = 0.0,
-                subHeader = u.email,
+            AccountHeaderCard(
+                email = u.email,
                 footer = when {
                     u.isPaid -> "已购权益 · ${durationLabel(u.purchase.duration).ifEmpty { "会员" }} · 到期 ${formatExpiryDate(u.purchase.expiresAt) ?: "长期"}"
                     u.planExpired -> "会员已过期"
                     else -> "免费版"
                 },
-                icon = "👤",
-                showAmount = false
+                badge = when {
+                    u.isPaid -> "已开通会员"
+                    u.planExpired -> "会员已过期"
+                    else -> "免费版"
+                }
             )
             Spacer(Modifier.height(14.dp))
             if (u.mustChangePassword) {
@@ -225,27 +230,34 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
                 Spacer(Modifier.height(14.dp))
             }
 
-            Text("收票邮箱", fontWeight = FontWeight.W700, fontSize = 15.sp)
-            Spacer(Modifier.height(6.dp))
+            Text("收票邮箱", fontWeight = FontWeight.W700, fontSize = 15.sp, modifier = Modifier.padding(start = 4.dp))
+            Spacer(Modifier.height(8.dp))
             val ma = u.mailAccount
             val addr = ma.assignedAddress ?: ma.originalAddress
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp)) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)
+            ) {
+                Column(Modifier.padding(16.dp)) {
                     Text("专属收票地址", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
                     SelectionContainer {
-                        Text(addr ?: "尚未分配，正在自动同步…", fontWeight = FontWeight.W600, fontSize = 15.sp)
+                        Text(addr ?: "尚未分配，正在自动同步…", fontWeight = FontWeight.W700, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
                     }
                     if (ma.hasDifferentOriginal) {
+                        Spacer(Modifier.height(4.dp))
                         Text("默认地址：${ma.originalAddress}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = {
                             val a = addr ?: return@Button
                             clipboard.setText(AnnotatedString(a))
-                            scope.launch { snackbar.showSnackbar("已复制收票地址") }
+                            scope.launch { snackbar.showSnackbar("已复制收票地址：$a") }
                         },
                         enabled = !addr.isNullOrEmpty(),
+                        shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.fillMaxWidth().height(46.dp)
                     ) {
                         Icon(CopyIcon, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -257,48 +269,97 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                     }
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { prefixDialog = true }, enabled = !busy) { Text("自定义前缀") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { prefixDialog = true }, enabled = !busy,
+                            shape = RoundedCornerShape(22.dp), modifier = Modifier.weight(1f)
+                        ) { Text("自定义前缀") }
                         if (u?.isPaid == true && ma.canResetPrefix) {
-                            OutlinedButton(onClick = {
-                                busy = true
-                                scope.launch {
-                                    try {
-                                        val nu = withContext(Dispatchers.IO) { app.auth.api.resetCustomMailPrefix() }
-                                        app.auth.updateUser(nu)
-                                        snackbar.showSnackbar("已恢复默认前缀")
-                                    } catch (e: Exception) { snackbar.showSnackbar(e.message ?: "操作失败") }
-                                    finally { busy = false }
-                                }
-                            }, enabled = !busy) { Text("恢复默认") }
+                            OutlinedButton(
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            val nu = withContext(Dispatchers.IO) { app.auth.api.resetCustomMailPrefix() }
+                                            app.auth.updateUser(nu)
+                                            snackbar.showSnackbar("已恢复默认前缀")
+                                        } catch (e: Exception) { snackbar.showSnackbar(e.message ?: "操作失败") }
+                                        finally { busy = false }
+                                    }
+                                },
+                                enabled = !busy,
+                                shape = RoundedCornerShape(22.dp), modifier = Modifier.weight(1f)
+                            ) { Text("恢复默认") }
                         }
                     }
                     Text("本月还剩 ${ma.changeQuota.remaining}/${ma.changeQuota.limit} 次修改机会" +
                         (ma.changeQuota.resetDate?.let { "（$it 重置）" } ?: ""),
-                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                 }
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("权益与操作", fontWeight = FontWeight.W700, fontSize = 15.sp)
-            Spacer(Modifier.height(4.dp))
-            ListTile(leading = { AccountActionIcon(Icons.Default.Star) }, title = { Text("激活码兑换") }, subtitle = { Text("输入激活码开通或续期会员权益") }, onClick = onActivate, leadingWidth = 44.dp)
-            ListTile(leading = { AccountActionIcon(Icons.Default.Lock) }, title = { Text("修改密码") }, onClick = { onChangePassword(false) }, leadingWidth = 44.dp)
-            ListTile(leading = { AccountActionIcon(Icons.Default.ExitToApp) }, title = { Text("退出登录") }, leadingWidth = 44.dp, onClick = {
-                scope.launch {
-                    withContext(Dispatchers.IO) { app.auth.logout() }
-                    onBack()
+            Text("权益与操作", fontWeight = FontWeight.W700, fontSize = 15.sp, modifier = Modifier.padding(start = 4.dp))
+            Spacer(Modifier.height(8.dp))
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest)
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    ListTile(
+                        leading = { AccountActionIcon(Icons.Default.Star) },
+                        title = { Text("激活码兑换", fontWeight = FontWeight.W500) },
+                        subtitle = { Text("输入激活码开通或续期会员权益", fontSize = 12.sp) },
+                        trailing = { Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        onClick = onActivate, leadingWidth = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    ListTile(
+                        leading = { AccountActionIcon(Icons.Default.Lock) },
+                        title = { Text("修改密码", fontWeight = FontWeight.W500) },
+                        trailing = { Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        onClick = { onChangePassword(false) }, leadingWidth = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    ListTile(
+                        leading = { AccountActionIcon(Icons.Default.ExitToApp) },
+                        title = { Text("退出登录", fontWeight = FontWeight.W500) },
+                        trailing = { Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        leadingWidth = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.auth.logout() }
+                                onBack()
+                            }
+                        }
+                    )
+                    HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    ListTile(
+                        leading = { AccountActionIcon(Icons.Default.Warning, MaterialTheme.colorScheme.error) },
+                        title = { Text("注销账号", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.W500) },
+                        subtitle = { Text("注销后账号与云端数据将无法恢复", fontSize = 12.sp) },
+                        onClick = { deleteDialog = true },
+                        leadingWidth = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    )
                 }
-            })
-            ListTile(
-                leading = { AccountActionIcon(Icons.Default.Warning, MaterialTheme.colorScheme.error) },
-                title = { Text("注销账号", color = MaterialTheme.colorScheme.error) },
-                subtitle = { Text("注销后账号与云端数据将无法恢复", fontSize = 12.sp) },
-                onClick = { deleteDialog = true },
-                leadingWidth = 44.dp
-            )
-            Spacer(Modifier.height(10.dp))
-            Text("购买说明：当前版本不提供应用内支付。如需开通或续期，请在官网或联系作者获取激活码，再到「激活码兑换」中兑换。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "购买说明：当前版本不提供应用内支付。如需开通或续期，请在官网或联系作者获取激活码，再到「激活码兑换」中兑换。",
+                    fontSize = 12.sp, lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp)
+                )
+            }
         }
     }
 
@@ -310,9 +371,15 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
             title = { Text("自定义邮箱前缀") },
             text = {
                 Column {
-                    Text("当前地址：${u?.mailAccount?.assignedAddress ?: "—"}\n域名：${u?.mailAccount?.effectiveMailDomain?.ifEmpty { "—" }}", fontSize = 12.sp)
+                    val curDomain = u?.mailAccount?.effectiveMailDomain.orEmpty()
+                    Text("当前自定义地址：${u?.mailAccount?.assignedAddress ?: u?.mailAccount?.originalAddress ?: "—"}", fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("新前缀（小写字母/数字）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = prefix, onValueChange = { prefix = it },
+                        label = { Text("新前缀（小写字母/数字）") },
+                        suffix = if (curDomain.isNotEmpty()) ({ Text("@$curDomain") }) else null,
+                        singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
                     if (u?.mailAccount?.prefixLocked == true) {
                         Spacer(Modifier.height(6.dp))
                         Text("当前前缀已锁定，不可修改", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
@@ -358,6 +425,47 @@ fun AccountScreen(onBack: () -> Unit, onLogin: () -> Unit, onActivate: () -> Uni
             },
             dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text("取消") } }
         )
+    }
+}
+
+@Composable
+private fun AccountHeaderCard(email: String, footer: String, badge: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = Color.Transparent,
+        shadowElevation = 2.dp
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(Brush.linearGradient(listOf(Color(0xFF0B7285), Color(0xFF0C8599), Color(0xFF1098AD))))
+                .padding(20.dp)
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(48.dp).background(Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("账号与权益", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.W700)
+                        Spacer(Modifier.height(3.dp))
+                        Text(email, color = Color.White.copy(alpha = 0.92f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Surface(color = Color.White.copy(alpha = 0.2f), shape = RoundedCornerShape(50)) {
+                    Text(badge, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.W600,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(footer, color = Color.White.copy(alpha = 0.92f), fontSize = 12.sp)
+            }
+        }
     }
 }
 

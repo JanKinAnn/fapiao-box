@@ -96,6 +96,7 @@ fun AppRoot(activity: MainActivity) {
     var pendingImportGroups by remember { mutableStateOf<List<List<String>>>(emptyList()) }
     var importCreatedProjectId by remember { mutableStateOf<Long?>(null) }
     var importSavedAny by remember { mutableStateOf(false) }
+    var importMailId by remember { mutableStateOf<Long?>(null) }
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
 
@@ -108,15 +109,21 @@ fun AppRoot(activity: MainActivity) {
     }
 
     fun completeImportFlow() {
+        val mailToMark = importMailId
+        val savedAny = importSavedAny
         importChoiceDialog = false
         importProjectDialog = false
         importFiles = emptyList()
         pendingImportGroups = emptyList()
         importCreatedProjectId = null
         importSavedAny = false
+        importMailId = null
         val done = importDone
         importDone = null
         done?.complete(Unit)
+        if (mailToMark != null && savedAny) {
+            app.scope.launch { try { app.db.markMailImported(mailToMark) } catch (_: Exception) {} }
+        }
     }
 
     fun abortImportFlow(extraFiles: List<String> = emptyList()) {
@@ -183,6 +190,7 @@ fun AppRoot(activity: MainActivity) {
             if (copied.isEmpty()) continue
             val done = CompletableDeferred<Unit>()
             importDone = done
+            importMailId = null
             importFiles = copied
             importChoiceDialog = true
             done.await()
@@ -292,8 +300,9 @@ fun AppRoot(activity: MainActivity) {
             is Screen.MailInbox -> MailInboxScreen(
                 onBack = { nav.pop() },
                 onAccount = { nav.push(Screen.Account) },
-                onPickProjectForImport = { files ->
+                onPickProjectForImport = { files, mailId ->
                     importFiles = files
+                    importMailId = mailId
                     importChoiceDialog = false
                     importProjectDialog = true
                 }

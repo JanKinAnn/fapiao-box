@@ -1,19 +1,26 @@
 package com.tyco.fapiao_box.ui
 
-import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -31,12 +38,25 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
+/** 轻量复制图标（material-icons-core 不含 ContentCopy）。 */
+private val MailCopyIcon: ImageVector by lazy {
+    ImageVector.Builder(name = "MailCopy", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+        .apply {
+            path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+                moveTo(16f, 1f); lineTo(4f, 1f); lineTo(4f, 15f); lineTo(6f, 15f); lineTo(6f, 3f); lineTo(16f, 3f); close()
+            }
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f) {
+                moveTo(8f, 5f); lineTo(20f, 5f); lineTo(20f, 21f); lineTo(8f, 21f); close()
+            }
+        }.build()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MailInboxScreen(
     onBack: () -> Unit,
     onAccount: () -> Unit,
-    onPickProjectForImport: (List<String>) -> Unit
+    onPickProjectForImport: (List<String>, Long) -> Unit
 ) {
     val app = FapiaoApp.from(LocalContext.current)
     val uriHandler = LocalUriHandler.current
@@ -54,8 +74,9 @@ fun MailInboxScreen(
         loading = false
     }
 
-    fun sync() {
+    fun sync(manual: Boolean) {
         if (syncing) return
+        if (!manual && !com.tyco.fapiao_box.service.MailService.shouldAutoSyncMail(app.lastMailAutoSyncAt(), System.currentTimeMillis())) return
         syncing = true
         scope.launch {
             val msg = try {
@@ -63,6 +84,7 @@ fun MailInboxScreen(
                     app.auth.restoreLocal()
                     app.mailService.sync()
                 }
+                if (res.error == null) app.recordMailAutoSyncNow()
                 when {
                     res.error != null -> "同步失败：${res.error}"
                     res.newMails > 0 -> "已导入 ${res.newMails} 封新邮件"
@@ -77,7 +99,7 @@ fun MailInboxScreen(
 
     LaunchedEffect(Unit) {
         load()
-        sync()
+        sync(manual = false)
     }
 
     Scaffold(
@@ -90,9 +112,11 @@ fun MailInboxScreen(
                     if (syncing) {
                         CircularProgressIndicator(Modifier.padding(end = 12.dp).size(20.dp), strokeWidth = 2.dp)
                     } else {
-                        IconButton(onClick = { sync() }) { Icon(Icons.Default.Refresh, "刷新同步") }
+                        IconButton(onClick = { sync(manual = true) }) { Icon(Icons.Default.Refresh, "刷新同步") }
                     }
-                    TextButton(onClick = onAccount) { Text("账号") }
+                    IconButton(onClick = onAccount) {
+                        Icon(Icons.Default.Person, contentDescription = "账号", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             )
         }
@@ -102,10 +126,32 @@ fun MailInboxScreen(
             val addr = u?.mailAccount?.assignedAddress ?: u?.mailAccount?.originalAddress
             if (!addr.isNullOrEmpty()) {
                 Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("收票邮箱：$addr", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                        Text("清空", fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.clickable { resetConfirm = true }.padding(4.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable {
+                                clipboard.setText(AnnotatedString(addr))
+                                scope.launch { snackbar.showSnackbar("收票邮箱已复制：$addr") }
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "收票邮箱：$addr", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(MailCopyIcon, contentDescription = "复制收票邮箱", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("点击复制", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "清空", fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { resetConfirm = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
@@ -145,49 +191,75 @@ fun MailInboxScreen(
     }
 
     detailMail?.let { m ->
-        var attachments by remember { mutableStateOf<List<Db.MailAttachment>>(emptyList()) }
+        var attachments by remember(m.id) { mutableStateOf<List<Db.MailAttachment>>(emptyList()) }
+        var selectedIds by remember(m.id) { mutableStateOf<Set<Long>>(emptySet()) }
+        var importingAtt by remember(m.id) { mutableStateOf(false) }
         val links = remember(m.id) { app.db.mailLinks(m.id) }
         LaunchedEffect(m.id) { attachments = withContext(Dispatchers.IO) { app.db.mailAttachments(m.id) } }
         ModalBottomSheet(onDismissRequest = { detailMail = null }) {
-            Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
                 Text(m.subject?.ifBlank { "（无主题）" } ?: "（无主题）", fontWeight = FontWeight.W700, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(listOfNotNull(m.sender, fmtDateTime(m.receivedAt)).joinToString(" · "), fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
-                val importable = attachments.filter { isImportableAttachment(it.path) }
                 if (attachments.isEmpty()) {
                     Text("这封邮件没有可导入的发票附件", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Text("附件（${attachments.size}）", fontWeight = FontWeight.W600, fontSize = 13.sp)
-                    for ((i, a) in attachments.withIndex()) {
-                        ListTile(
-                            contentPadding = PaddingValues(horizontal = 0.dp),
-                            leading = { Text(if (FileStore.isImagePath(a.path)) "🖼" else "📄") },
-                            title = { Text("${attachmentLabel(a.kind)} ${i + 1}", fontSize = 14.sp) },
-                            subtitle = { Text(a.originalName.ifBlank { File(a.path).name }, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                        )
-                    }
-                    if (importable.isNotEmpty()) {
-                        Button(
-                            onClick = {
-                                val paths = importable.map { it.path }
-                                val mailId = m.id
-                                detailMail = null
-                                // 复制到私有发票目录，再走统一的「归属项目 → 添加费用」流程
-                                val copied = paths.mapNotNull { try { app.fs.importFile(it) } catch (_: Exception) { null } }
-                                if (copied.isEmpty()) {
-                                    scope.launch { snackbar.showSnackbar("附件导入失败") }
-                                } else {
-                                    withContextlessMarkImported(app, mailId, scope)
-                                    onPickProjectForImport(copied)
+                    Text("请选择发票和行程单等附件，一键导入到项目", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.W500)
+                    Spacer(Modifier.height(6.dp))
+                    Text("附件（${attachments.size}）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    for (a in attachments) {
+                        val ok = isImportableAttachment(a.path)
+                        val checked = a.id in selectedIds
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .then(if (ok) Modifier.clickable {
+                                    selectedIds = if (checked) selectedIds - a.id else selectedIds + a.id
+                                } else Modifier)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { sel -> selectedIds = if (sel) selectedIds + a.id else selectedIds - a.id },
+                                enabled = ok
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(a.originalName.ifBlank { File(a.path).name }, fontSize = 14.sp, fontWeight = FontWeight.W500, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (!ok) {
+                                    Text("OFD 格式暂不支持直接导入，请下载 PDF 后导入", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                        ) { Text("导入到项目") }
-                    } else {
-                        Text("暂无可直接导入的发票附件（OFD 请从原链接下载 PDF）", fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            PillTag(attachmentLabel(a.kind, a.path), if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+                        }
                     }
+                    val selectedImportable = attachments.filter { isImportableAttachment(it.path) && it.id in selectedIds }
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        enabled = selectedImportable.isNotEmpty() && !importingAtt,
+                        onClick = {
+                            if (importingAtt) return@Button
+                            importingAtt = true
+                            val paths = selectedImportable.map { it.path }
+                            val mailId = m.id
+                            scope.launch {
+                                val copied = withContext(Dispatchers.IO) {
+                                    paths.mapNotNull { try { app.fs.importFile(it) } catch (_: Exception) { null } }
+                                }
+                                importingAtt = false
+                                if (copied.isEmpty()) {
+                                    snackbar.showSnackbar("附件导入失败")
+                                } else {
+                                    detailMail = null
+                                    onPickProjectForImport(copied, mailId)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (importingAtt) "正在准备附件…" else "导入选中附件到项目（已选 ${selectedImportable.size}）") }
                 }
                 if (links.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
@@ -260,18 +332,16 @@ fun MailInboxScreen(
     }
 }
 
-private fun withContextlessMarkImported(app: FapiaoApp, mailId: Long, scope: kotlinx.coroutines.CoroutineScope) {
-    scope.launch(Dispatchers.IO) { app.db.markMailImported(mailId) }
-}
-
 /** 只有 PDF 与常见图片可导入项目；OFD 等格式保留在收件箱附件中，不参与导入。 */
 private fun isImportableAttachment(path: String): Boolean {
     val lower = path.lowercase()
     return lower.endsWith(".pdf") || FileStore.isImagePath(path)
 }
 
-private fun attachmentLabel(kind: String): String = when (kind) {
-    "detail" -> "明细"
-    "invoice" -> "发票"
+private fun attachmentLabel(kind: String, path: String): String = when {
+    kind == "detail" -> "明细"
+    kind == "invoice" -> "发票"
+    FileStore.isImagePath(path) -> "图片"
+    path.lowercase().endsWith(".ofd") -> "OFD"
     else -> "附件"
 }

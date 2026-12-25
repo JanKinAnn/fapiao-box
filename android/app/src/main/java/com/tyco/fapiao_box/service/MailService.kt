@@ -268,6 +268,10 @@ class MailService(
     }
 
     companion object {
+        const val AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000L
+        fun shouldAutoSyncMail(lastAt: Long, now: Long, intervalMs: Long = AUTO_SYNC_INTERVAL_MS): Boolean =
+            lastAt <= 0L || now - lastAt >= intervalMs
+
         /**
          * 清洗附件原始文件名（仅用于展示/记录元数据，磁盘仍存 UUID 文件）：
          * 去掉路径目录部分、控制字符、首尾点与空白，过长截断保留扩展名；为空给默认名。
