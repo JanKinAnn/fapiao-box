@@ -630,4 +630,39 @@ G1234
         assertEquals(0.0, none.yearTotal, 0.001)
         assertEquals(0.0, none.prevYearTotal, 0.001)
     }
+
+    @Test
+    fun applyPaymentVouchersPreservesMergedPathsAndOnlyUpdatesPaymentFields() {
+        val merged = "/data/merged/merged_1.pdf"
+        val inv = "/data/orig/invoice.pdf"
+        val det = "/data/orig/detail.pdf"
+        val latest = Expense(
+            id = 42L, projectId = 7L, category = ExpenseCategory.taxi, title = "打车", type = ExpenseType.pdfInvoice,
+            amount = 56.5, date = java.util.Date(1700000000000L), vendor = "滴滴",
+            filePaths = listOf(merged), sourceFilePaths = listOf(inv, det),
+            paymentNo = "OLD1", paymentNos = listOf("OLD1"), paymentAmounts = listOf(50.0),
+            notes = "已合并行程单"
+        )
+        val out = applyPaymentVouchersToExpense(
+            latest,
+            listOf(
+                "NEW1" to 30.0,
+                null to 26.5,
+                "NEW2" to 26.5
+            )
+        )
+        assertEquals(listOf(merged), out.filePaths)
+        assertEquals(listOf(inv, det), out.sourceFilePaths)
+        assertEquals("已合并行程单", out.notes)
+        assertEquals(latest.invoiceDate, out.invoiceDate)
+        assertEquals("NEW1", out.paymentNo)
+        assertEquals(listOf("NEW1", "NEW2"), out.paymentNos)
+        assertEquals(listOf(30.0, 26.5), out.paymentAmounts)
+
+        val cleared = applyPaymentVouchersToExpense(out, emptyList())
+        assertEquals(listOf(merged), cleared.filePaths)
+        assertEquals(null, cleared.paymentNo)
+        assertEquals(emptyList<String>(), cleared.paymentNos)
+        assertEquals(emptyList<Double?>(), cleared.paymentAmounts)
+    }
 }

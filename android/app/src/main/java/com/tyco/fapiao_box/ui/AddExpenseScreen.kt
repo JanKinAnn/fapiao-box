@@ -343,16 +343,17 @@ fun AddExpenseScreen(
     }
     fun persistPromptVouchers(list: List<Voucher>) {
         val base = savedPromptExpense ?: return
-        val withNo = list.filter { !it.no.isNullOrEmpty() }
-        val updated = base.copy(
-            paymentNo = withNo.firstOrNull()?.no,
-            paymentNos = withNo.map { it.no!! },
-            paymentAmounts = withNo.map { it.amount }
-        )
-        savedPromptExpense = updated
+        val pairs = list.map { it.no to it.amount }
+        savedPromptExpense = applyPaymentVouchersToExpense(base, pairs)
+        val expenseId = base.id ?: return
         app.scope.launch {
             promptSaveMutex.withLock {
-                try { app.db.updateExpense(updated) } catch (_: Exception) {}
+                try {
+                    withContext(Dispatchers.IO) {
+                        val latest = app.db.getExpense(expenseId) ?: return@withContext
+                        app.db.updateExpense(applyPaymentVouchersToExpense(latest, pairs))
+                    }
+                } catch (_: Exception) {}
             }
         }
     }
@@ -496,7 +497,7 @@ fun AddExpenseScreen(
                             app.pdf.mergeInvoiceAndDetailInBackground(app.db, app.fs, eid, inv, det, app.fs.newMergedInvoicePath())
                         } catch (_: Exception) {}
                     }
-                    toSave.copy(id = eid)
+                    app.db.getExpense(eid) ?: toSave.copy(id = eid)
                 }
             } catch (e: Exception) { null }
             saving = false

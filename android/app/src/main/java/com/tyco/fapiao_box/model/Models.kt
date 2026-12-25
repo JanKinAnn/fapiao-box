@@ -401,3 +401,14 @@ fun computeUnreimbursedOverview(rows: List<Triple<String, String, Double>>, curr
     }
     return UnreimbursedOverview(yb, yd, prev, earlier)
 }
+
+
+/** 在数据库最新记录基础上仅更新支付凭证字段（口径与保存时一致），避免覆盖后台已合并的 PDF 路径、开票日期等其它字段。 */
+fun applyPaymentVouchersToExpense(latest: Expense, vouchers: List<Pair<String?, Double?>>): Expense {
+    val withNo = vouchers.filter { !it.first.isNullOrEmpty() }
+    return latest.copy(
+        paymentNo = withNo.firstOrNull()?.first,
+        paymentNos = withNo.map { it.first!! },
+        paymentAmounts = withNo.map { it.second }
+    )
+}

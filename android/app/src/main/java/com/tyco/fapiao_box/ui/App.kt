@@ -106,7 +106,27 @@ fun AppRoot(activity: MainActivity) {
     fun deleteImportFiles(paths: List<String>) {
         val targets = paths.distinct()
         if (targets.isEmpty()) return
-        app.scope.launch { targets.forEach { app.fs.delete(it) } }
+        app.scope.launch {
+            // 仅清理尚未落库的导入临时文件；已保存费用仍在引用的附件绝不删除。查询异常时保守不删。
+            val referenced = try {
+                withContext(Dispatchers.IO) {
+                    val set = mutableSetOf<String>()
+                    for (p in app.db.listProjects()) {
+                        val pid = p.project.id ?: continue
+                        for (e in app.db.listExpenses(pid)) {
+                            set.addAll(e.filePaths)
+                            set.addAll(e.sourceFilePaths)
+                        }
+                    }
+                    set
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                return@launch
+            }
+            targets.forEach { if (it !in referenced) app.fs.delete(it) }
+        }
     }
 
     fun completeImportFlow() {

@@ -116,14 +116,14 @@ fun MailInboxScreen(
                                 res.newMails > 0 -> "已导入 ${res.newMails} 封新邮件"
                                 else -> "已是最新"
                             }
-                            snackbar.showSnackbar(msg)
+                            scope.launch { snackbar.showSnackbar(msg) }
                         } else if (res.error == null && res.newMails > 0) {
-                            snackbar.showSnackbar("已导入 ${res.newMails} 封新邮件")
+                            scope.launch { snackbar.showSnackbar("已导入 ${res.newMails} 封新邮件") }
                         }
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {
-                        if (req.manual) snackbar.showSnackbar("同步失败：${e.message ?: "未知错误"}")
+                        if (req.manual) scope.launch { snackbar.showSnackbar("同步失败：${e.message ?: "未知错误"}") }
                     }
                 }
                 current = syncQueue.finishRound()
