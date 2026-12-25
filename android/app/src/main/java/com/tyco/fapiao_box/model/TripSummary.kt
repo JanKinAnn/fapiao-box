@@ -81,10 +81,18 @@ object TripSummaryCalculator {
 
         val flightRow = row("机票票据", setOf(ExpenseCategory.flight))
         val ticketRow = row("车票票据", setOf(ExpenseCategory.ticket))
+        val taxiRow = row("打车票据", setOf(ExpenseCategory.taxi))
         val hotelRow = row("住宿票票据", setOf(ExpenseCategory.hotel))
         val refundRow = row("订退票费票据", setOf(ExpenseCategory.refundFee))
         val luggageRow = row("行李托运费票据", setOf(ExpenseCategory.luggage))
         val foodRow = row("餐饮费票据", setOf(ExpenseCategory.food))
+
+        val explicit = setOf(
+            ExpenseCategory.flight, ExpenseCategory.ticket, ExpenseCategory.taxi, ExpenseCategory.hotel,
+            ExpenseCategory.refundFee, ExpenseCategory.luggage, ExpenseCategory.food,
+            ExpenseCategory.allowance
+        )
+        val otherRow = row("其他票据", ExpenseCategory.values().toSet() - explicit)
 
         val allowanceRow = TripSummaryRow(
             label = "差旅补助",
@@ -94,14 +102,7 @@ object TripSummaryCalculator {
             amount = round2(allowanceExpense?.amount ?: 0.0)
         )
 
-        val explicit = setOf(
-            ExpenseCategory.flight, ExpenseCategory.ticket, ExpenseCategory.hotel,
-            ExpenseCategory.refundFee, ExpenseCategory.luggage, ExpenseCategory.food,
-            ExpenseCategory.allowance
-        )
-        val otherRow = row("其他票据", ExpenseCategory.values().toSet() - explicit)
-
-        val rows = listOf(flightRow, ticketRow, hotelRow, refundRow, luggageRow, foodRow, allowanceRow, otherRow)
+        val rows = listOf(flightRow, ticketRow, taxiRow, hotelRow, refundRow, luggageRow, foodRow, otherRow, allowanceRow)
         val totalTicketCount = rows.sumOf { it.ticketCount ?: 0 }
         val totalAmount = round2(rows.sumOf { it.amount })
 

@@ -9,7 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -94,7 +93,8 @@ fun AddExpenseScreen(
     var diffDialog by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var diffDeferred by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
     var pendingDiffNote by remember { mutableStateOf<String?>(null) }
-    var pendingCameraMode by remember { mutableStateOf("invoice") } // invoice | voucher
+    var pendingCameraMode by remember { mutableStateOf("invoice") } // invoice | voucher | detail
+    var pickerSheet by remember { mutableStateOf<String?>(null) } // invoice | voucher | detail
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
     var tempCameraFile by remember { mutableStateOf<File?>(null) }
     var pickDateInitial by remember { mutableStateOf(Date()) }
@@ -272,12 +272,16 @@ fun AddExpenseScreen(
         finally { busy = false }
     }
 
-    suspend fun attachDetailFrom(srcPath: String) {
+    suspend fun importDetailAttachment(srcPath: String) {
         busy = true
         try {
             val saved = app.fs.importFile(srcPath)
             ownedPaths.add(saved)
-            attachDetail(saved, ::toast)
+            if (detailPath == null) attachDetail(saved, ::toast)
+            else {
+                extraPaths.add(saved)
+                toast("已添加为附加明细，导出时一并合并")
+            }
         } catch (e: Exception) { toast("导入明细附件失败：${e.message ?: e}") }
         finally { busy = false }
     }
@@ -350,6 +354,12 @@ fun AddExpenseScreen(
                     busy = false
                 }
             }
+        }
+    }
+    val detailImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val p = copyUriToCache(uri, extFromUri(uri)) ?: return@rememberLauncherForActivityResult
+            scope.launch { importDetailAttachment(p).also { File(p).delete() } }
         }
     }
     fun persistPromptVouchers(list: List<Voucher>) {
@@ -447,6 +457,10 @@ fun AddExpenseScreen(
                             }
                         } catch (e: Exception) { toast("识别支付凭证失败：${e.message ?: e}") }
                         finally { busy = false }
+                    }
+                    "detail" -> {
+                        pendingCameraMode = "invoice"
+                        importDetailAttachment(p)
                     }
                     else -> {
                         pendingCameraMode = "invoice"
@@ -632,111 +646,61 @@ fun AddExpenseScreen(
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 120.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = { if (!busy) pdfPicker.launch(arrayOf("application/pdf")) }, modifier = Modifier.weight(1f), enabled = !busy) {
-                        Text("导入 PDF 发票", fontSize = 13.sp)
-                    }
-                    OutlinedButton(onClick = { if (!busy) launchCamera("invoice") }, modifier = Modifier.weight(1f), enabled = !busy) {
-                        Text("拍照纸质发票", fontSize = 13.sp)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TextButton(onClick = { if (!busy) imagePicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("从相册选纸质发票", fontSize = 12.sp) }
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { if (!busy) pdfPicker.launch(arrayOf("application/pdf")) },
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        enabled = !busy
+                    ) { Text("导入 PDF 发票", fontSize = 13.sp) }
+                    OutlinedButton(
+                        onClick = { if (!busy) pickerSheet = "invoice" },
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        enabled = !busy
+                    ) { Text("导入纸质发票", fontSize = 13.sp) }
                 }
 
-                if (filePath != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("已添加附件：${if (FileStore.isImagePath(filePath!!)) "发票照片" else "发票 PDF"}（识别结果已预填）",
-                                fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                            IconButton(onClick = {
-                                val p = filePath; filePath = null
-                                if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
-                            }) { Icon(Icons.Default.Close, "移除", Modifier.size(18.dp)) }
-                        }
-                    }
-                }
+                // 支付凭证：导入入口（拍照 / 图片相册）与手动添加单号
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Text("支付凭证", fontWeight = FontWeight.W600, fontSize = 13.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text("识别或拍照支付截图，也可手动输入单号；用于差额核对与导出盖印",
-                            fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            OutlinedButton(onClick = { if (!busy) voucherPicker.launch("image/*") }, enabled = !busy) { Text("识别凭证", fontSize = 12.sp) }
-                            OutlinedButton(onClick = { if (!busy) launchCamera("voucher") }, enabled = !busy) { Text("拍照凭证", fontSize = 12.sp) }
-                            OutlinedButton(onClick = { manualVoucherDialog = true }) { Text("手动添加单号", fontSize = 12.sp) }
-                        }
-                        if (vouchers.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            for (v in vouchers.toList()) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                                    PillTag(v.no ?: "（无单号）", MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(v.amount?.let { "¥${fmtMoney(it)}" } ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Spacer(Modifier.weight(1f))
-                                    TextButton(onClick = { vouchers.remove(v) }) { Text("移除", fontSize = 12.sp) }
-                                }
-                            }
-                            val vsum = vouchers.sumOf { it.amount ?: 0.0 }
-                            val amt = amountText.trim().toDoubleOrNull()
-                            if (vsum > 0) {
-                                Spacer(Modifier.height(4.dp))
-                                Text("凭证合计 ¥${fmtMoney(vsum)}" + (if (amt != null && kotlin.math.abs(amt - vsum) >= 0.01) " · 与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - vsum))}" else ""),
-                                    fontSize = 12.sp, color = if (amt != null && kotlin.math.abs(amt - vsum) >= 0.01) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { if (!busy) pickerSheet = "voucher" },
+                                enabled = !busy,
+                                modifier = Modifier.weight(1f).height(40.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) { Text("添加凭证", fontSize = 12.sp) }
+                            OutlinedButton(
+                                onClick = { manualVoucherDialog = true },
+                                modifier = Modifier.weight(1f).height(40.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) { Text("手动添加单号", fontSize = 12.sp) }
                         }
                     }
                 }
+
+                // 行程单 / 明细清单：导入入口（拍照 / 图片相册 / 多选 PDF）
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
                 ) {
-                    Column(Modifier.padding(12.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Text("行程单 / 明细清单", fontWeight = FontWeight.W600, fontSize = 13.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text("可导入行程单、费用明细清单（PDF 或图片，可多选），保存后与发票一并合并导出",
-                            fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
-                            onClick = { if (!busy) detailPicker.launch(arrayOf("application/pdf", "image/*")) },
-                            enabled = !busy, modifier = Modifier.fillMaxWidth()
-                        ) { Text("导入行程单 / 明细清单", fontSize = 13.sp) }
-                        if (detailPath != null) {
-                            Spacer(Modifier.height(6.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "主明细：${if (FileStore.isImagePath(detailPath!!)) "图片" else "PDF"}（与发票合并）",
-                                    fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
-                                )
-                                IconButton(onClick = {
-                                    val p = detailPath; detailPath = null
-                                    if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
-                                }) { Icon(Icons.Default.Close, "移除", Modifier.size(18.dp)) }
-                            }
-                        }
-                    }
-                }
-                if (extraPaths.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("附加明细 / 票据", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    for ((idx, p) in extraPaths.toList().withIndex()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("附加票据 ${idx + 1}（${if (FileStore.isImagePath(p)) "图片" else "PDF"}）", fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { extraPaths.remove(p); if (ownedPaths.remove(p)) app.fs.delete(p) }) { Icon(Icons.Default.Close, "移除", Modifier.size(16.dp)) }
-                        }
+                            onClick = { if (!busy) pickerSheet = "detail" },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().height(40.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) { Text("导入行程单 / 明细清单", fontSize = 12.sp) }
                     }
                 }
 
@@ -750,7 +714,7 @@ fun AddExpenseScreen(
 
                 val pt = projectType ?: ProjectType.business
                 Spacer(Modifier.height(16.dp))
-                Text("费用类别", fontWeight = FontWeight.W600)
+                Text("费用类别", fontWeight = FontWeight.W600, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (c in ExpenseCategory.categoriesFor(pt)) {
@@ -808,10 +772,73 @@ fun AddExpenseScreen(
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("备注") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
 
+                // 已添加附件汇总：发票附件 → 主明细（含附加票据）→ 支付单号，统一「移除」按钮
+                val hasAttachments = filePath != null || detailPath != null || extraPaths.isNotEmpty() || vouchers.isNotEmpty()
+                if (hasAttachments) {
+                    Spacer(Modifier.height(16.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                            filePath?.let { path ->
+                                AttachedRow(
+                                    text = "已添加附件：${if (FileStore.isImagePath(path)) "发票照片" else "发票 PDF"}（识别结果已预填）",
+                                    emphasized = true,
+                                    onRemove = {
+                                        val p = filePath; filePath = null
+                                        if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
+                                    }
+                                )
+                            }
+                            detailPath?.let { path ->
+                                AttachedRow(
+                                    text = "主明细：${if (FileStore.isImagePath(path)) "图片" else "PDF"}（与发票合并）",
+                                    emphasized = true,
+                                    onRemove = {
+                                        val p = detailPath; detailPath = null
+                                        if (p != null && ownedPaths.remove(p)) app.fs.delete(p)
+                                    }
+                                )
+                            }
+                            for ((idx, p) in extraPaths.toList().withIndex()) {
+                                AttachedRow(
+                                    text = "附加票据 ${idx + 1}（${if (FileStore.isImagePath(p)) "图片" else "PDF"}）",
+                                    emphasized = false,
+                                    onRemove = { extraPaths.remove(p); if (ownedPaths.remove(p)) app.fs.delete(p) }
+                                )
+                            }
+                            for (v in vouchers.toList()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+                                    PillTag(v.no ?: "（无单号）", MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(v.amount?.let { "¥${fmtMoney(it)}" } ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.weight(1f))
+                                    TextButton(onClick = { vouchers.remove(v) }) { Text("移除", fontSize = 12.sp) }
+                                }
+                            }
+                            if (vouchers.isNotEmpty()) {
+                                val vsum = vouchers.sumOf { it.amount ?: 0.0 }
+                                val amt = amountText.trim().toDoubleOrNull()
+                                if (vsum > 0) {
+                                    val mismatch = amt != null && kotlin.math.abs(amt - vsum) >= 0.01
+                                    Text(
+                                        "凭证合计 ¥${fmtMoney(vsum)}" + (if (mismatch) " · 与发票差额 ¥${fmtMoney(kotlin.math.abs(amt - vsum))}" else ""),
+                                        fontSize = 12.sp,
+                                        color = if (mismatch) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(16.dp))
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -979,6 +1006,65 @@ fun AddExpenseScreen(
                 }
             }
         )
+    }
+
+    pickerSheet?.let { mode ->
+        val sheetTitle = when (mode) {
+            "invoice" -> "导入纸质发票"
+            "voucher" -> "添加支付凭证"
+            else -> "导入行程单 / 明细清单"
+        }
+        val cameraMode = when (mode) {
+            "invoice" -> "invoice"
+            "voucher" -> "voucher"
+            else -> "detail"
+        }
+        ModalBottomSheet(onDismissRequest = { pickerSheet = null }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+                Text(sheetTitle, fontWeight = FontWeight.W700, fontSize = 17.sp)
+                Spacer(Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = { pickerSheet = null; launchCamera(cameraMode) },
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) { Text("拍照") }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        pickerSheet = null
+                        when (mode) {
+                            "invoice" -> imagePicker.launch("image/*")
+                            "voucher" -> voucherPicker.launch("image/*")
+                            else -> detailImagePicker.launch("image/*")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) { Text("从图片相册选择") }
+                if (mode == "detail") {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { pickerSheet = null; detailPicker.launch(arrayOf("application/pdf")) },
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) { Text("选择 PDF 文件（可多选）") }
+                }
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = { pickerSheet = null }, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachedRow(text: String, emphasized: Boolean, onRemove: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+        Text(
+            text,
+            fontSize = 12.sp,
+            color = if (emphasized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(onClick = onRemove) { Text("移除", fontSize = 12.sp) }
     }
 }
 

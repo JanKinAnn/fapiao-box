@@ -69,12 +69,14 @@ private val steps = listOf(
         )
     ),
     IntroStep(
-        title = "添加发票与支付凭证",
-        subtitle = "支持导入 PDF 电子发票、拍摄纸质发票，也可在添加或编辑费用时随时补充行程单、明细清单。",
+        title = "编辑费用页：发票、凭证与明细",
+        subtitle = "添加或编辑费用时，顶部集中放置发票、支付凭证、行程单三类导入入口，底部汇总已添加的附件，保存后自动合并导出。",
         points = listOf(
-            "添加/编辑页可导入行程单、明细清单（自动与发票合并）",
-            "支付凭证支持识别单号与金额，也可手动添加",
-            "开票日期自动读取，不可手动修改"
+            "导入发票：可「导入 PDF 发票」，或「导入纸质发票」后选择拍照 / 从图片相册选择",
+            "支付凭证：「添加凭证」可拍照或从图片相册识别单号与金额，也可「手动添加单号」",
+            "行程单 / 明细清单：点击导入后可拍照、从图片相册选择，或多选 PDF 一次导入多份",
+            "底部汇总区：已添加附件、主明细与支付单号依次列出，点「移除」即可删除对应项",
+            "费用类别、实际日期、出发/到达站与备注按需补充；开票日期自动读取，不可手动修改"
         )
     ),
     IntroStep(
@@ -88,11 +90,12 @@ private val steps = listOf(
     ),
     IntroStep(
         title = "合并导出与打印",
-        subtitle = "一个项目内的发票、明细与空白贴票页可合并为一个 A4 PDF，按费用顺序交错排列。",
+        subtitle = "一个项目内的发票、明细与空白贴票页可合并为一个 A4 PDF，按费用顺序交错排列；出差项目还会在首页附带一页横置 A4 的报销统计表。",
         points = listOf(
-            "可盖印支付单号与备注，支持多笔支付单",
-            "无电子发票的费用会生成空白贴票页",
-            "导出设置位于附件预览页的「导出设置」"
+            "可盖印支付单号与备注，支持多笔支付单；无电子发票的费用会生成空白贴票页",
+            "出差统计表依次列出：机票、车票、打车、住宿、订退票费、行李托运费、餐饮、其他票据的张数与金额，最后为差旅补助和共报销金额",
+            "统计张数只以发票为准，不含行程单等清单；没有发票的项目按 1 张计算",
+            "统计页默认显示，导出设置位于附件预览页的「导出设置」"
         )
     )
 )
@@ -313,28 +316,55 @@ private fun MailArt() {
 
 @Composable
 private fun InvoiceArt() {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            MockButton("导入 PDF 发票", Modifier.weight(1f))
+            MockButton("导入纸质发票", Modifier.weight(1f))
+        }
         MockCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("电子发票（普通发票）", fontSize = 12.sp, fontWeight = FontWeight.W700, modifier = Modifier.weight(1f))
-                PillTag("示例", MaterialTheme.colorScheme.primary)
-            }
-            Spacer(Modifier.height(8.dp))
-            Text("项目：*运输服务*车票", fontSize = 12.sp)
-            Text("价税合计：¥128.00", fontSize = 15.sp, fontWeight = FontWeight.W800, color = MaterialTheme.colorScheme.primary)
+            Text("支付凭证", fontSize = 11.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
-            Text("购买方：示例单位（已隐藏）", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("纳税人识别号：****", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("开票日期：2026-10-16", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MockButton("添加凭证", Modifier.weight(1f))
+                MockButton("手动添加单号", Modifier.weight(1f))
+            }
         }
         MockCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("支付凭证", fontSize = 12.sp, fontWeight = FontWeight.W600, modifier = Modifier.weight(1f))
-                PillTag("已匹配", Color(0xFF2B8A3E))
-            }
-            Spacer(Modifier.height(4.dp))
-            Text("支付单号：DEMO202610100001 · ¥128.00", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("行程单 / 明细清单", fontSize = 11.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            MockButton("导入行程单 / 明细清单", Modifier.fillMaxWidth())
         }
+        MockCard {
+            MockAttachedRow("已添加附件：发票 PDF（识别结果已预填）", emphasized = true)
+            MockAttachedRow("主明细：图片（与发票合并）", emphasized = true)
+            MockAttachedRow("DEMO202610100001 · ¥128.00", emphasized = false)
+        }
+    }
+}
+
+@Composable
+private fun MockButton(text: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.height(30.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(text, fontSize = 10.5.sp, fontWeight = FontWeight.W600, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun MockAttachedRow(text: String, emphasized: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(
+            text, fontSize = 10.5.sp, maxLines = 1,
+            color = if (emphasized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Text("移除", fontSize = 10.5.sp, fontWeight = FontWeight.W600, color = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -376,22 +406,24 @@ private fun ExportArt() {
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MockPage("统计表")
                 MockPage("发票")
                 MockPage("贴票页")
-                MockPage("发票")
             }
         }
         MockCard {
             MockToggleRow("盖印支付单号", true)
             Spacer(Modifier.height(6.dp))
             MockToggleRow("生成空白贴票页", true)
+            Spacer(Modifier.height(6.dp))
+            MockToggleRow("显示出差统计页", true)
         }
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("导出设置入口：附件预览页 →「导出设置」",
+            Text("出差项目默认附带横置 A4 报销统计表，可在「导出设置」关闭",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.W600,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp))
         }
